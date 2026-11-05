@@ -1,0 +1,127 @@
+[huskarl]
+# Poll interval for the GitHub API, seconds.
+poll_interval = 20
+
+# Runners kept alive per scope when that scope has NO queued/running work.
+idle_per_scope = 1
+
+# Runners allowed per scope while that scope IS active (queued or running job).
+warm_per_active_scope = 3
+
+# Hard ceiling on simultaneously RUNNING job workers across all scopes.
+global_max_busy = 8
+
+# Do not scale a scope up beyond its current count if free memory drops below
+# this many MiB. Protects against a burst of memory-heavy builds.
+mem_guard_mib = 4096
+
+# How long a scope must be continuously job-free before runners are stopped.
+# Stops the units thrashing when jobs arrive back-to-back.
+drain_grace_seconds = 120
+
+# How long to wait for a runner unit to actually start before giving up.
+start_timeout_seconds = 90
+
+# Journald verbosity: debug | info | warn | error
+log_level = "info"
+
+# Where plain-text runtime state is snapshotted (root only, 0600).
+state_file = "/var/lib/huskarl/state.json"
+
+# GitHub API base endpoint.
+api_base = "https://api.github.com"
+
+# ---------------------------------------------------------------------------
+# Scopes. `runner_units` is the fixed inventory huskarl may start/stop.
+# A runner unit is only ever started for the scope it belongs to; repo-scoped
+# runners cannot serve other repos, so scopes are never merged.
+# ---------------------------------------------------------------------------
+[[scope]]
+name = "acabtech"
+repo = "acabtech/acabtech"
+kind = "org"
+runner_units = ["actions.runner.acabtech.opencode-sam.service"]
+# Org runners can serve any acabtech repo, so the org scope must watch every
+# repo whose jobs it might pick up. The org-level runs endpoint needs org read
+# scope, hence an explicit list.
+#
+# API BUDGET: cost is 2 requests per repo per poll_interval. This list is 8
+# repos = 16 requests/20s = ~2880/hr, inside the 5000/hr authenticated limit.
+# Adding repos here raises that cost linearly -- do the arithmetic before
+# growing the list, or raise poll_interval.
+watch_repos = [
+  "acabtech/ESP32-MODBUS-MASTER",
+  "acabtech/ESP32-MODBUS-SLAVE",
+  "acabtech/ESP32_SNMPv3",
+  "acabtech/M2MWiz",
+  "acabtech/ModbusArmController",
+  "acabtech/NanoVNAUSBFix",
+  "acabtech/NuxSSHTerm",
+  "acabtech/omariglol",
+]
+
+[[scope]]
+name = "ESP32_SNMPv3"
+repo = "acabtech/ESP32_SNMPv3"
+kind = "repo"
+runner_units = [
+  "actions.runner.acabtech-ESP32_SNMPv3.opencode-sam-esp32-snmpv3.service",
+  "actions.runner.acabtech-ESP32_SNMPv3.opencode-sam-esp32-snmpv3-2.service",
+  "actions.runner.acabtech-ESP32_SNMPv3.opencode-sam-esp32-snmpv3-3.service",
+]
+
+[[scope]]
+name = "omariglol"
+repo = "acabtech/omariglol"
+kind = "repo"
+runner_units = [
+  "actions.runner.acabtech-omariglol.opencode-sam-omariglol.service",
+  "actions.runner.acabtech-omariglol.opencode-sam-omariglol-2.service",
+  "actions.runner.acabtech-omariglol.opencode-sam-omariglol-3.service",
+]
+
+[[scope]]
+name = "snmpv3-rs-esp32"
+repo = "acabtech/snmpv3-rs-esp32"
+kind = "repo"
+runner_units = [
+  "actions.runner.acabtech-snmpv3-rs-esp32.opencode-sam-snmpv3-rs-esp32.service",
+]
+
+[[scope]]
+name = "NuxSSHTerm"
+repo = "acabtech/NuxSSHTerm"
+kind = "repo"
+runner_units = [
+  "actions.runner.acabtech-NuxSSHTerm.opencode-sam-nuxsshterm.service",
+]
+
+[[scope]]
+name = "omafanctrl"
+repo = "brrrassica/omafanctrl"
+kind = "repo"
+runner_units = [
+  "actions.runner.brrrassica-omafanctrl.opencode-sam-omafanctrl.service",
+  "actions.runner.brrrassica-omafanctrl.opencode-sam-omafanctrl-2.service",
+  "actions.runner.brrrassica-omafanctrl.opencode-sam-omafanctrl-3.service",
+]
+
+[[scope]]
+name = "omavrything"
+repo = "brrrassica/omavrything"
+kind = "repo"
+runner_units = [
+  "actions.runner.brrrassica-omavrything.opencode-sam-omavrything.service",
+  "actions.runner.brrrassica-omavrything.opencode-sam-omavrything-2.service",
+  "actions.runner.brrrassica-omavrything.opencode-sam-omavrything-3.service",
+]
+
+[[scope]]
+name = "openrator"
+repo = "brrrassica/openrator"
+kind = "repo"
+runner_units = [
+  "actions.runner.brrrassica-openrator.opencode-sam-openrator.service",
+  "actions.runner.brrrassica-openrator.opencode-sam-openrator-2.service",
+  "actions.runner.brrrassica-openrator.opencode-sam-openrator-3.service",
+]

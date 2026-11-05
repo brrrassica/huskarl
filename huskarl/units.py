@@ -1,0 +1,166 @@
+"""systemd + /proc inspection and control of runner units.
+
+Busy detection needs no hooks: the GitHub runner's process tree is
+    runsvc.sh -> Runner.Listener -> Runner.Worker
+and a Runner.Worker child exists exactly while a job executes. Reading
+/proc/<pid>/task/<tid>/children as root works regardless of unit uid.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import time
+
+from . import log
+
+UNIT_PREFIX = "actions.runner."
+UNIT_SUFFIX = ".service"
+
+# ActiveState/SubState pairs that mean the listener can accept a job.
+_READY_SUBSTATES = frozenset({"running"})
+
+
+def _run(argv: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                          check=False)
+
+
+def list_runner_units() -> list[str]:
+    """Every runner unit systemd knows about, active or not."""
+    cp = _run(["systemctl", "list-unit-files", "--no-pager", "--plain",
+               "--no-legend", f"{UNIT_PREFIX}*{UNIT_SUFFIX}"], timeout=30)
+    names = set()
+    for line in cp.stdout.splitlines():
+        parts = line.split()
+        if parts and parts[0].startswith(UNIT_PREFIX) and parts[0].endswith(UNIT_SUFFIX):
+            names.add(parts[0])
+    # logrotate leaves the primary unit sometimes unloaded; also try loaded units.
+    cp2 = _run(["systemctl", "list-units", "--all", "--no-pager", "--plain",
+                "--no-legend", "--type=service",
+                f"{UNIT_PREFIX}*{UNIT_SUFFIX}"], timeout=30)
+    for line in cp2.stdout.splitlines():
+        parts = line.split()
+        if parts and parts[0].startswith(UNIT_PREFIX) and parts[0].endswith(UNIT_SUFFIX):
+            names.add(parts[0])
+    return sorted(names)
+
+
+def unit_states(units: list[str]) -> dict[str, tuple[str, str]]:
+    """unit -> (ActiveState, SubState) in one systemctl call."""
+    if not units:
+        return {}
+    cp = _run(["systemctl", "show", *units,
+               "--property=Id,ActiveState,SubState", "--no-pager"], timeout=40)
+    states: dict[str, tuple[str, str]] = {}
+    cur: dict[str, str] = {}
+    for line in cp.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            if cur.get("Id"):
+                states[cur["Id"]] = (cur.get("ActiveState", "unknown"),
+                                     cur.get("SubState", "unknown"))
+            cur = {}
+            continue
+        if "=" in line:
+            k, _, v = line.partition("=")
+            cur[k] = v
+    if cur.get("Id"):
+        states[cur["Id"]] = (cur.get("ActiveState", "unknown"),
+                             cur.get("SubState", "unknown"))
+    for unit in units:
+        states.setdefault(unit, ("unknown", "unknown"))
+    return states
+
+
+def is_ready(state: tuple[str, str]) -> bool:
+    return state[0] == "active" and state[1] in _READY_SUBSTATES
+
+
+def main_pid(unit: str) -> int:
+    cp = _run(["systemctl", "show", unit, "-p", "MainPID", "--value"], timeout=20)
+    try:
+        return int(cp.stdout.strip() or 0)
+    except ValueError:
+        return 0
+
+
+def _children(pid: int) -> list[int]:
+    kids: list[int] = []
+    try:
+        tids = __import__("os").listdir(f"/proc/{pid}/task")
+    except OSError:
+        return kids
+    for tid in tids:
+        try:
+            with open(f"/proc/{pid}/task/{tid}/children", encoding="utf-8") as fh:
+                for tok in fh.read().split():
+                    kids.append(int(tok))
+        except (OSError, ValueError):
+            continue
+    return kids
+
+
+def _comm(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def worker_pids(main_pid_value: int) -> tuple[int, ...]:
+    """Runner.Worker PIDs under a unit's MainPID (empty when idle)."""
+    if main_pid_value <= 0:
+        return ()
+    found: list[int] = []
+    for listener in _children(main_pid_value):
+        for child in _children(listener):
+            if "Runner.Worker" in _comm(child):
+                found.append(child)
+    return tuple(found)
+
+
+def is_busy(unit: str) -> bool:
+    return bool(worker_pids(main_pid(unit)))
+
+
+def start(unit: str, timeout: float = 90.0) -> bool:
+    log.info(f"start {unit}")
+    cp = _run(["systemctl", "start", unit], timeout=timeout)
+    if cp.returncode != 0:
+        log.error(f"start {unit} failed: {cp.stderr.strip() or cp.stdout.strip()}")
+        return False
+    return True
+
+
+def stop(unit: str, timeout: float = 120.0) -> bool:
+    log.info(f"stop {unit}")
+    cp = _run(["systemctl", "stop", unit], timeout=timeout)
+    if cp.returncode != 0:
+        log.error(f"stop {unit} failed: {cp.stderr.strip() or cp.stdout.strip()}")
+        return False
+    return True
+
+
+def wait_ready(unit: str, timeout: float) -> bool:
+    """Wait until the unit is active and its listener process is up."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = unit_states([unit]).get(unit, ("unknown", "unknown"))
+        if is_ready(state):
+            return True
+        time.sleep(0.5)
+    return is_ready(unit_states([unit]).get(unit, ("unknown", "unknown")))
+
+
+def mask(unit: str) -> bool:
+    """Prevent autostart at boot so only huskarl brings runners up.
+
+    `disable` alone still lets a unit start if something pulls it in; masking
+    only blocks enablement, and `systemctl start` still works on a masked unit.
+    """
+    cp = _run(["systemctl", "disable", unit], timeout=30)
+    if cp.returncode != 0:
+        log.warn(f"disable {unit} failed: {cp.stderr.strip()}")
+        return False
+    return True

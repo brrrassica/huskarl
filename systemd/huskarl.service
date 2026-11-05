@@ -1,0 +1,41 @@
+[Unit]
+Description=huskarl — GitHub Actions runner capacity governor
+Documentation=file:/home/sam/huskarl/README.md
+After=network-online.target
+Wants=network-online.target
+# Crash-loop guard belongs in [Unit], not [Service], or systemd ignores it.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -m huskarl run
+WorkingDirectory=/home/sam/huskarl
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONPATH=/home/sam/huskarl
+
+# Root is required: starting/stopping units owned by github-runner, and reading
+# /proc/<pid>/task/*/children of processes running as another uid.
+User=root
+Group=root
+
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+
+# Modest hardening. ProtectSystem is off because huskarl drives systemd, and
+# PrivateTmp would break nothing but adds noise; keep /proc readable.
+NoNewPrivileges=yes
+ProtectHome=no
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=no
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=huskarl
+
+[Install]
+WantedBy=multi-user.target

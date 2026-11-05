@@ -1,0 +1,129 @@
+"""GitHub Actions queue polling — stdlib urllib only.
+
+Reports, per scope, how much work is waiting or executing across every repo
+that scope's runners can serve.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import log
+from .config import Scope
+
+
+class GitHubError(Exception):
+    """Transport or auth failure; callers must treat counts as unknown."""
+
+
+class RepoNotFound(GitHubError):
+    """404 — the repo in the config does not exist (or is not visible to the token).
+
+    A repo with Actions disabled returns total_count=0, NOT 404, so a 404 is
+    always a configuration bug. Surfaced separately so it is loud rather than
+    being mistaken for a quiet repo.
+    """
+
+
+class RateLimited(GitHubError):
+    def __init__(self, wait: int) -> None:
+        super().__init__(f"rate limited for {wait}s")
+        self.wait = wait
+
+
+class Poller:
+    def __init__(self, token: str, api_base: str = "https://api.github.com",
+                 cache_ttl: float = 10.0, timeout: float = 12.0) -> None:
+        self._token = token
+        self._base = api_base.rstrip("/")
+        self._ttl = cache_ttl
+        self._timeout = timeout
+        self._cache: dict[str, tuple[float, int]] = {}
+        self._blocked_until = 0.0
+
+    def _get(self, path: str, params: dict | None = None) -> dict:
+        if time.monotonic() < self._blocked_until:
+            raise RateLimited(int(self._blocked_until - time.monotonic()) + 1)
+
+        url = f"{self._base}/{path}"
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, headers={
+            "Authorization": f"Bearer {self._token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "huskarl/1.0",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            hdrs = exc.headers or {}
+            retry_after = hdrs.get("Retry-After")
+            remaining = hdrs.get("X-RateLimit-Remaining")
+            # 403 + exhausted quota, or 429, means back off rather than fail.
+            if exc.code in (403, 429) and (retry_after or remaining == "0"):
+                wait = int(retry_after) if retry_after else 60
+                self._blocked_until = time.monotonic() + wait
+                log.warn(f"GitHub rate limited; backing off {wait}s")
+                raise RateLimited(wait) from None
+            if exc.code == 401:
+                raise GitHubError("HTTP 401 — token invalid or expired") from None
+            if exc.code == 404:
+                raise RepoNotFound(f"HTTP 404 for {path}") from None
+            raise GitHubError(f"HTTP {exc.code} for {path}") from None
+        except urllib.error.URLError as exc:
+            raise GitHubError(f"network error for {path}: {exc.reason}") from None
+        except (TimeoutError, json.JSONDecodeError):
+            raise GitHubError(f"bad response for {path}") from None
+
+    def _count(self, repo: str, status: str) -> int:
+        key = f"{repo}:{status}"
+        now = time.monotonic()
+        hit = self._cache.get(key)
+        if hit and now - hit[0] < self._ttl:
+            return hit[1]
+        data = self._get(f"repos/{repo}/actions/runs",
+                         {"status": status, "per_page": 1})
+        if "total_count" not in data:
+            raise GitHubError(f"no total_count for {repo} {status}")
+        count = int(data["total_count"])
+        self._cache[key] = (now, count)
+        return count
+
+    def snapshot(self, scope: Scope) -> tuple[int, int, str]:
+        """(queued, in_progress, error) across all repos the scope serves.
+
+        On any error the caller gets ok=False semantics via a non-empty error
+        string, so it can hold state instead of mistaking failure for "quiet".
+        """
+        queued = running = 0
+        for repo in scope.watch_repos:
+            try:
+                queued += self._count(repo, "queued")
+                running += self._count(repo, "in_progress")
+            except RepoNotFound as exc:
+                return 0, 0, f"CONFIG: {repo} does not exist ({exc})"
+            except GitHubError as exc:
+                return 0, 0, f"{repo}: {exc}"
+        return queued, running, ""
+
+    def budget(self) -> tuple[int, int]:
+        """(remaining, limit) for the core REST bucket; (0,0) when unknown."""
+        try:
+            data = self._get("rate_limit")
+        except GitHubError:
+            return 0, 0
+        core = data.get("resources", {}).get("core", {})
+        return int(core.get("remaining", 0)), int(core.get("limit", 0))
+
+    def token_ok(self) -> bool:
+        try:
+            self._get("rate_limit")
+            return True
+        except GitHubError:
+            return False
