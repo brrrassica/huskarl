@@ -9,6 +9,15 @@ import time
 from . import log
 
 
+def _boot_id() -> str:
+    """Kernel boot id, so persisted monotonic-derived state can be invalidated."""
+    try:
+        with open("/proc/sys/kernel/random/boot_id", encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return "unknown"
+
+
 class State:
     """Crash-safe JSON state at a root-owned path.
 
@@ -19,6 +28,7 @@ class State:
     def __init__(self, path: str) -> None:
         self.path = path
         self.data: dict[str, dict] = {}
+        self.boot_id = _boot_id()
 
     def load(self) -> None:
         try:
@@ -46,17 +56,33 @@ class State:
             log.warn(f"cannot persist state: {exc}")
 
     # -- per-scope helpers -------------------------------------------------
+    # Quiet timestamps are stored as WALL CLOCK and converted to monotonic on
+    # read. Persisting a monotonic value looks fine until reboot, when the
+    # clock restarts near zero: "now - stale_quiet" then stays hugely negative
+    # and the drain grace period is never satisfied, so the fleet never drains.
     def quiet_since(self, scope: str) -> float | None:
-        return self.data.get(scope, {}).get("quiet_since_mono")
+        """Monotonic timestamp for this boot, or None if the scope was active."""
+        entry = self.data.get(scope)
+        if not entry or "quiet_since_epoch" not in entry:
+            return None
+        if entry.get("boot_id") != self.boot_id:
+            # Recorded on an earlier boot; treat as idle long enough to drain
+            # only once we have observed quiet on THIS boot, so we do not act
+            # on a stale timestamp.
+            return None
+        age = time.time() - float(entry["quiet_since_epoch"])
+        return time.monotonic() - max(0.0, age)
 
     def note_quiet(self, scope: str, mono_now: float) -> None:
         entry = self.data.setdefault(scope, {})
-        entry.setdefault("quiet_since_mono", mono_now)
+        entry.setdefault("quiet_since_epoch", time.time())
+        entry["boot_id"] = self.boot_id
         entry["last_quiet_seen_epoch"] = time.time()
 
     def note_active(self, scope: str) -> None:
         entry = self.data.setdefault(scope, {})
-        entry.pop("quiet_since_mono", None)
+        entry.pop("quiet_since_epoch", None)
+        entry.pop("boot_id", None)
         entry["last_active_epoch"] = time.time()
 
     def mark_started(self, unit: str) -> None:
