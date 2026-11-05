@@ -18,6 +18,7 @@ class Daemon:
         self.dry_run = dry_run
         self.state = State(config.state_file)
         self._stop = False
+        self._poll_warned: dict[str, str] = {}
 
         # Validate the config against reality once at startup. A typo here
         # would otherwise leave a scope permanently under-provisioned.
@@ -140,6 +141,18 @@ class Daemon:
                 log.warn(note)
             else:
                 log.debug(f"  {scope_name}: {note}")
+
+        # A polling scope is stuck at hold-forever and will never scale up, so
+        # this cannot stay at debug. Deduplicate because it repeats every poll.
+        for view in views:
+            if not view.poll_error:
+                self._poll_warned.pop(view.scope.name, None)
+                continue
+            if self._poll_warned.get(view.scope.name) == view.poll_error:
+                continue
+            self._poll_warned[view.scope.name] = view.poll_error
+            log.warn(f"scope {view.scope.name} cannot see its queue and will not "
+                     f"scale: {view.poll_error}")
         for action in plan.actions:
             log.info(f"  {action}")
 

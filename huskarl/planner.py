@@ -135,10 +135,14 @@ def plan(config: Config, views: list[ScopeView], now: float,
                     result.notes[name] = f"idle at floor ({view.running})"
 
     # --- global ceiling ----------------------------------------------------
+    # Idle floors are protected: they are what makes a runner appear instantly
+    # when work arrives. Trimming them to satisfy the cap would starve every
+    # scope simultaneously, which is how a fleet ends up all-floor and unable
+    # to scale at all. Only capacity ABOVE the floor competes for the cap.
     over = sum(result.want.values()) - config.global_max_busy
     if over > 0:
-        by_name = {v.scope.name: v for v in views}
-        # Trim scopes above their floor, least pending work first.
+        # Trim scopes above their floor, least pending work first, so a scope
+        # with a real queue keeps its extra runners ahead of an idling one.
         order = sorted(
             (v for v in views if result.want[v.scope.name] > floor_for(config, v.scope)),
             key=lambda v: (v.pending, -result.want[v.scope.name]),

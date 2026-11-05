@@ -34,7 +34,7 @@ class Scope:
     """
 
     name: str
-    repo: str
+    repo: str          # "" for org scopes, which serve many repos
     kind: str
     runner_units: tuple[str, ...]
     watch_repos: tuple[str, ...]
@@ -42,6 +42,12 @@ class Scope:
     @property
     def total_runners(self) -> int:
         return len(self.runner_units)
+
+    @property
+    def label(self) -> str:
+        """Human-facing identity that survives an empty repo."""
+        return self.repo or f"org:{self.name}"
+
 
 
 @dataclass(frozen=True)
@@ -116,7 +122,10 @@ def load(path: str | None = None) -> Config:
     for idx, entry in enumerate(scopes_raw, start=1):
         if not isinstance(entry, dict):
             raise ConfigError(f"scope #{idx} is not a table")
-        for required in ("name", "repo", "kind", "runner_units"):
+        # `repo` is required only for repo scopes; an org scope has no single
+        # repo and must not be forced to invent one (a placeholder 404s on
+        # every poll and pins the scope at hold-forever).
+        for required in ("name", "kind", "runner_units"):
             if required not in entry:
                 raise ConfigError(f"scope #{idx} missing '{required}'")
 
@@ -126,7 +135,9 @@ def load(path: str | None = None) -> Config:
         kind = entry["kind"]
         if kind not in VALID_KINDS:
             raise ConfigError(f"scope {name}: kind must be one of {VALID_KINDS}")
-        repo = _repo_ok(entry["repo"], f"scope {name} repo")
+        if kind == "repo" and "repo" not in entry:
+            raise ConfigError(f"scope {name}: repo scopes require 'repo'")
+        repo = _repo_ok(entry["repo"], f"scope {name} repo") if "repo" in entry else ""
 
         units_raw = entry["runner_units"]
         if not isinstance(units_raw, list) or not units_raw:
@@ -186,6 +197,19 @@ def load(path: str | None = None) -> Config:
         raise ConfigError(
             "global_max_busy must be >= warm_per_active_scope, else one active "
             "scope can never reach its per-scope warm target"
+        )
+
+    # Idle floors are not trimmable, so if they alone reach the cap there is no
+    # capacity left for any scope to scale into. This exact misconfiguration
+    # (8 scopes x floor 1 vs cap 8) silently pinned the fleet at 8 runners and
+    # made scale-up impossible while every log line looked healthy.
+    floor_total = sum(min(cfg.idle_per_scope, len(s.runner_units)) for s in cfg.scopes)
+    if floor_total >= cfg.global_max_busy and cfg.idle_per_scope > 0:
+        raise ConfigError(
+            f"idle floors alone total {floor_total}, which meets or exceeds "
+            f"global_max_busy={cfg.global_max_busy}: no scope could ever scale "
+            f"up. Raise global_max_busy above {floor_total}, or lower "
+            f"idle_per_scope from {cfg.idle_per_scope}."
         )
 
     return cfg

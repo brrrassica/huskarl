@@ -129,6 +129,32 @@ def test_global_cap_trims_least_busy_scope_first():
     assert p.want["quietish"] == 1, "quietish scope is trimmed first"
 
 
+def test_floors_never_consume_all_headroom():
+    """Regression: floors summing to the cap must not block all scale-up.
+
+    Live failure: 8 scopes x floor 1 == global_max_busy 8, so the global trim
+    cut every scope back to its floor and a scope with a queued job never
+    grew. The fleet sat at 8 forever and every log line looked healthy.
+    """
+    scopes = [mk_scope(f"s{i}", 3) for i in range(8)]
+    views = [mk_view(s, up=1) for s in scopes]
+    # One scope has real work.
+    views[0].queued = 1
+    p = plan(cfg(idle_per_scope=1, global_max_busy=12, warm_per_active_scope=3),
+             views, now=1000.0, mem_available_mib=20000)
+    assert p.want[scopes[0].name] > 1, "scope with a queue must exceed its floor"
+
+
+def test_floors_are_protected_from_trimming():
+    """Trim must come out of burst capacity, never out of idle floors."""
+    scopes = [mk_scope(f"s{i}", 3) for i in range(2)]
+    views = [mk_view(s, up=3) for s in scopes]  # both bursted to 3 = 6 wanted
+    p = plan(cfg(idle_per_scope=1, global_max_busy=4, warm_per_active_scope=3),
+             views, now=1000.0, mem_available_mib=20000)
+    assert sum(p.want.values()) == 4
+    assert all(p.want[s.name] >= 1 for s in scopes), "floors were trimmed away"
+
+
 def test_recently_started_runner_is_not_reaped():
     """A runner started within start_settle_seconds must not be stopped."""
     s = mk_scope("openrator", 3)

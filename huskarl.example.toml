@@ -9,7 +9,10 @@ idle_per_scope = 1
 warm_per_active_scope = 3
 
 # Hard ceiling on simultaneously RUNNING job workers across all scopes.
-global_max_busy = 8
+# Must exceed (idle_per_scope x number of scopes) or nothing can ever scale
+# up -- huskarl refuses to start in that state. Here 8 floors leave 4 slots of
+# burst headroom, enough for one scope to reach its warm target plus change.
+global_max_busy = 12
 
 # Do not scale a scope up beyond its current count if free memory drops below
 # this many MiB. Protects against a burst of memory-heavy builds.
@@ -38,7 +41,8 @@ api_base = "https://api.github.com"
 # ---------------------------------------------------------------------------
 [[scope]]
 name = "acabtech"
-repo = "acabtech/acabtech"
+# No `repo` key: an org scope spans many repos, so there is no single one to
+# name. Watch every repo the org runners can pick up work from.
 kind = "org"
 runner_units = ["actions.runner.acabtech.opencode-sam.service"]
 # Org runners can serve any acabtech repo, so the org scope must watch every

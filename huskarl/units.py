@@ -108,16 +108,39 @@ def _comm(pid: int) -> str:
         return ""
 
 
+def _descendants(root: int, max_depth: int = 8) -> list[int]:
+    """All descendants of `root`, breadth-first, depth-capped.
+
+    The depth cap only guards against a pathological /proc cycle; it is not a
+    statement about the real tree shape.
+    """
+    seen: list[int] = []
+    frontier = _children(root)
+    depth = 0
+    while frontier and depth < max_depth:
+        seen.extend(frontier)
+        nxt: list[int] = []
+        for pid in frontier:
+            nxt.extend(_children(pid))
+        frontier = nxt
+        depth += 1
+    return seen
+
+
 def worker_pids(main_pid_value: int) -> tuple[int, ...]:
-    """Runner.Worker PIDs under a unit's MainPID (empty when idle)."""
+    """Runner.Worker PIDs anywhere under a unit's MainPID (empty when idle).
+
+    Do NOT assume a fixed depth. Observed shapes on this fleet:
+        runsvc.sh -> RunnerService.js -> Runner.Listener -> Runner.Worker
+    (three levels) while some units run the listener directly off runsvc.sh
+    (two levels). Walking the whole subtree is the only correct rule, and this
+    function is load-bearing: the planner never stops a unit it believes is
+    busy, so a missed Worker means killing a job mid-run.
+    """
     if main_pid_value <= 0:
         return ()
-    found: list[int] = []
-    for listener in _children(main_pid_value):
-        for child in _children(listener):
-            if "Runner.Worker" in _comm(child):
-                found.append(child)
-    return tuple(found)
+    return tuple(pid for pid in _descendants(main_pid_value)
+                 if "Runner.Worker" in _comm(pid))
 
 
 def is_busy(unit: str) -> bool:
