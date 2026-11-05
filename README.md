@@ -15,7 +15,7 @@ while a scope actually has queued or running work.
 |---|---|
 | Runners kept warm per idle scope | 1 (`idle_per_scope`) |
 | Runners allowed per active scope | 3 (`warm_per_active_scope`) |
-| Global cap on running listeners | 8 (`global_max_busy`) |
+| Global cap on running listeners | 12 (`global_max_busy`) |
 | Scale-up blocked below | 4096 MiB MemAvailable |
 | Quiet time before draining | 120 s |
 
@@ -29,6 +29,12 @@ Invariants worth knowing:
 - **Memory pressure blocks scale-ups but still permits draining.** Stopping an
   idle listener is always safe; starting one is what needs headroom.
 - **Only redundant replicas stop.** Primaries (no `-N` suffix) survive.
+- **Idle floors are never trimmed.** The global cap is applied to burst
+  capacity above the floors. Floors are what make a runner appear instantly
+  when work lands; trimming them starves every scope at once.
+- **The cap must exceed the total of all floors.** `idle_per_scope x scopes`
+  must stay below `global_max_busy` or no scope could ever scale up. huskarl
+  refuses to start in that state — it is a silent, healthy-looking failure.
 
 ## Install
 
