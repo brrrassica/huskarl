@@ -75,6 +75,11 @@ class Daemon:
         all_units = [u for s in self.cfg.scopes for u in s.runner_units]
         states = units.unit_states(all_units)
 
+        # Units started recently must not be reaped: stopping a runner seconds
+        # after starting it guarantees it never serves a job and makes the
+        # scope flap between target and floor.
+        settled = self.state.recently_started(self.cfg.start_settle_seconds)
+
         views: list[planner.ScopeView] = []
         for scope in self.cfg.scopes:
             running = [u for u in scope.runner_units
@@ -99,6 +104,7 @@ class Daemon:
                 in_progress=running_jobs,
                 poll_error=err,
                 quiet_since=self.state.quiet_since(scope.name),
+                recent_starts=frozenset(u for u in scope.runner_units if u in settled),
             ))
 
         plan = planner.plan(self.cfg, views, now, mem.available_mib())

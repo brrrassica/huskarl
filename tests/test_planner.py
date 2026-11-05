@@ -129,6 +129,27 @@ def test_global_cap_trims_least_busy_scope_first():
     assert p.want["quietish"] == 1, "quietish scope is trimmed first"
 
 
+def test_recently_started_runner_is_not_reaped():
+    """A runner started within start_settle_seconds must not be stopped."""
+    s = mk_scope("openrator", 3)
+    fresh = frozenset({s.runner_units[2]})
+    v = ScopeView(scope=s, states={u: READY for u in s.runner_units},
+                  quiet_since=800.0, recent_starts=fresh)
+    p = plan(cfg(drain_grace_seconds=120), [v], now=1000.0, mem_available_mib=20000)
+    assert s.runner_units[2] not in [a.unit for a in p.stops]
+    # It drains the older replica instead.
+    assert s.runner_units[1] in [a.unit for a in p.stops]
+
+
+def test_raising_idle_floor_warms_up_scopes():
+    """Regression: idle scopes must scale UP when idle_per_scope grows."""
+    s = mk_scope("openrator", 3)
+    v = mk_view(s, up=1)  # idle, one running, no work
+    p = plan(cfg(idle_per_scope=2), [v], now=1000.0, mem_available_mib=20000)
+    assert p.want[s.name] == 2, "floor 2 must add a runner, not just cap drains"
+    assert len(p.starts) == 1
+
+
 def test_zero_idle_allows_full_cold_drain():
     s = mk_scope("openrator", 3)
     v = mk_view(s, up=3, quiet_since=0.0)

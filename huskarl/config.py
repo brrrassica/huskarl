@@ -52,7 +52,6 @@ class Config:
     global_max_busy: int = 8
     mem_guard_mib: int = 4096
     drain_grace_seconds: int = 120
-    idle_stop_grace_seconds: int = 45
     start_settle_seconds: int = 20
     start_timeout_seconds: int = 90
     log_level: str = "info"
@@ -171,7 +170,6 @@ def load(path: str | None = None) -> Config:
         global_max_busy=_int(raw, "global_max_busy", 8, 1),
         mem_guard_mib=_int(raw, "mem_guard_mib", 4096, 0),
         drain_grace_seconds=_int(raw, "drain_grace_seconds", 120, 0),
-        idle_stop_grace_seconds=_int(raw, "idle_stop_grace_seconds", 45, 0),
         start_settle_seconds=_int(raw, "start_settle_seconds", 20, 0),
         start_timeout_seconds=_int(raw, "start_timeout_seconds", 90, 5),
         log_level=str(raw.get("log_level", "info")).lower(),

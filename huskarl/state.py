@@ -64,3 +64,14 @@ class State:
 
     def forget_started(self, unit: str) -> None:
         self.data.get("_units", {}).pop(unit, None)
+
+    def recently_started(self, within_seconds: float) -> set[str]:
+        """Units started less than `within_seconds` ago (wall-clock based)."""
+        if within_seconds <= 0:
+            return set()
+        cutoff = time.time() - within_seconds
+        return {
+            unit
+            for unit, info in self.data.get("_units", {}).items()
+            if float(info.get("started_epoch", 0)) > cutoff
+        }

@@ -35,6 +35,7 @@ class ScopeView:
     in_progress: int = 0
     poll_error: str = ""
     quiet_since: float | None = None        # monotonic time scope went quiet
+    recent_starts: frozenset[str] = frozenset()  # units started < settle ago
 
     @property
     def running_units(self) -> tuple[str, ...]:
@@ -118,7 +119,12 @@ def plan(config: Config, views: list[ScopeView], now: float,
             result.notes[name] = f"poll failed ({view.poll_error}); holding {view.running}"
         else:
             quiet_for = (now - view.quiet_since) if view.quiet_since is not None else 0.0
-            if view.running > floor and quiet_for >= config.drain_grace_seconds:
+            if view.running < floor:
+                # Floor is a target, not just a drain floor: raising
+                # idle_per_scope in config must warm the added runners up.
+                result.want[name] = floor
+                result.notes[name] = f"idle below floor {floor} -> warm to floor"
+            elif view.running > floor and quiet_for >= config.drain_grace_seconds:
                 result.want[name] = floor
                 result.notes[name] = f"quiet {quiet_for:.0f}s -> drain to {floor}"
             else:
@@ -176,9 +182,11 @@ def plan(config: Config, views: list[ScopeView], now: float,
                 result.actions.append(Action("start", unit, name))
         elif want < len(running):
             need = len(running) - want
-            # Idle first, then highest replica; never stop a busy runner.
+            # Highest replica first; never stop a busy runner, and never stop
+            # one we just started (that would flap without ever serving a job).
             candidates = sorted(
-                (u for u in running if u not in view.busy_units),
+                (u for u in running
+                 if u not in view.busy_units and u not in view.recent_starts),
                 key=lambda u: (instance_no(u), u),
                 reverse=True,
             )
