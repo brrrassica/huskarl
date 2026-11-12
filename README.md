@@ -1,11 +1,11 @@
 # huskarl — GitHub Actions runner capacity governor
 
-Keeps opencode-sam's 18 self-hosted GitHub Actions runners from sitting idle
+Keeps opencode-sam's 21 self-hosted GitHub Actions runners from sitting idle
 in RAM 24/7 while still serving bursts.
 
 ## Why
 
-18 always-on runner listeners cost ~2.3 GB RSS and ~80 MB swap while doing
+21 always-on runner listeners cost ~2.3 GB RSS and ~80 MB swap while doing
 nothing. huskarl keeps one warm runner per scope and starts extra replicas only
 while a scope actually has queued or running work.
 

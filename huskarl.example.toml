@@ -10,7 +10,7 @@ warm_per_active_scope = 3
 
 # Hard ceiling on simultaneously RUNNING job workers across all scopes.
 # Must exceed (idle_per_scope x number of scopes) or nothing can ever scale
-# up -- huskarl refuses to start in that state. Here 8 floors leave 4 slots of
+# up -- huskarl refuses to start in that state. Here 9 floors leave 3 slots of
 # burst headroom, enough for one scope to reach its warm target plus change.
 global_max_busy = 12
 
@@ -128,4 +128,14 @@ runner_units = [
   "actions.runner.brrrassica-openrator.opencode-sam-openrator.service",
   "actions.runner.brrrassica-openrator.opencode-sam-openrator-2.service",
   "actions.runner.brrrassica-openrator.opencode-sam-openrator-3.service",
+]
+
+[[scope]]
+name = "omascreencast"
+repo = "brrrassica/omascreencast"
+kind = "repo"
+runner_units = [
+  "actions.runner.brrrassica-omascreencast.opencode-sam-omascreencast.service",
+  "actions.runner.brrrassica-omascreencast.opencode-sam-omascreencast-2.service",
+  "actions.runner.brrrassica-omascreencast.opencode-sam-omascreencast-3.service",
 ]
