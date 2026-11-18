@@ -1,0 +1,39 @@
+# Contributing
+
+Thanks for your interest in improving huskarl.
+
+## Development setup
+
+huskarl uses only the Python standard library at runtime (Python 3.11+). Clone the repository and run it directly from source:
+
+```bash
+git clone https://github.com/brrrassica/huskarl.git
+cd huskarl
+python3 -m huskarl --help
+```
+
+## Tests
+
+The planner is implemented as a pure function and is covered by dependency-free unit tests:
+
+```bash
+python3 tests/test_planner.py
+```
+
+Please run the tests before submitting changes.
+
+## Guidelines
+
+- Keep changes consistent with the existing code style and structure.
+- Prefer small, focused patches that are easy to review.
+- When changing scheduling or safety behavior, add or update planner tests to cover the new case.
+- Avoid introducing runtime dependencies unless they are clearly justified.
+
+## Reporting issues
+
+When reporting a bug, include:
+
+- your `huskarl.toml` shape (redact secrets and private details),
+- relevant `huskarl status` / `journalctl -u huskarl` output,
+- the expected behavior and what happened instead,
+- steps to reproduce, if possible.

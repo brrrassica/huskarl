@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "huskarl"
+version = "1.0.0"
+description = "GitHub Actions self-hosted runner capacity governor"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+authors = [
+  { name = "Sam", email = "sam@acab.tech" },
+]
+keywords = ["github-actions", "self-hosted-runner", "systemd", "autoscaling"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Intended Audience :: System Administrators",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Build Tools",
+  "Topic :: System :: Systems Administration",
+]
+
+[project.scripts]
+huskarl = "huskarl.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/brrrassica/huskarl"
+Repository = "https://github.com/brrrassica/huskarl"
+Issues = "https://github.com/brrrassica/huskarl/issues"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["huskarl*"]
+exclude = ["attic*", "tests*"]

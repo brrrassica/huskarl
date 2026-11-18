@@ -1,97 +1,176 @@
-# huskarl — GitHub Actions runner capacity governor
+# huskarl
 
-Keeps opencode-sam's 21 self-hosted GitHub Actions runners from sitting idle
-in RAM 24/7 while still serving bursts.
+**huskarl** is a GitHub Actions self-hosted runner capacity governor for Linux hosts using systemd. It keeps a small number of runner listeners warm and scales extra replicas up or down based on queued and in-progress GitHub Actions work, without interrupting busy runners.
 
-## Why
+It was built for fleets of repo- and org-scoped runners where keeping every listener alive all the time wastes memory, but cold-starting everything on demand would add latency.
 
-21 always-on runner listeners cost ~2.3 GB RSS and ~80 MB swap while doing
-nothing. huskarl keeps one warm runner per scope and starts extra replicas only
-while a scope actually has queued or running work.
+## Highlights
 
-## Policy
+- **Scope-aware scaling** — each configured scope (repo or org) has its own runner inventory and target capacity.
+- **Warm idle floor** — keep a configurable number of runners ready per idle scope for fast pickup.
+- **Burst capacity** — allow more runners per active scope while work is queued or running.
+- **Global cap** — limit total running listeners across the fleet.
+- **Memory guard** — block scale-ups when available memory is low, while still allowing safe drains.
+- **Safe by default**
+  - busy runners are never stopped,
+  - failed polls never shrink capacity,
+  - only redundant replicas are drained,
+  - idle floors are preserved,
+  - startup refuses unsafe floor/cap configurations.
+- **Zero runtime dependencies** — uses the Python standard library only (Python 3.11+).
+- **Pure planner tests** — core policy logic is testable without systemd, root, or network access.
 
-| Rule | Default |
-|---|---|
-| Runners kept warm per idle scope | 1 (`idle_per_scope`) |
-| Runners allowed per active scope | 3 (`warm_per_active_scope`) |
-| Global cap on running listeners | 12 (`global_max_busy`) |
-| Scale-up blocked below | 4096 MiB MemAvailable |
-| Quiet time before draining | 120 s |
+## How it works
 
-Invariants worth knowing:
+huskarl polls the GitHub API for queued and running workflow runs in each configured scope, inspects local runner unit state via systemd, and computes a reconcile plan:
 
-- **A busy runner is never stopped.** Busy means a `Runner.Worker` child exists
-  under the unit's `MainPID`, so detection needs no job hooks. If every
-  candidate is busy the drain defers to the next pass.
-- **A failed poll never shrinks a scope.** Unknown state holds current capacity,
-  because mistaking an API error for "queue empty" would drain mid-work.
-- **Memory pressure blocks scale-ups but still permits draining.** Stopping an
-  idle listener is always safe; starting one is what needs headroom.
-- **Only redundant replicas stop.** Primaries (no `-N` suffix) survive.
-- **Idle floors are never trimmed.** The global cap is applied to burst
-  capacity above the floors. Floors are what make a runner appear instantly
-  when work lands; trimming them starves every scope at once.
-- **The cap must exceed the total of all floors.** `idle_per_scope x scopes`
-  must stay below `global_max_busy` or no scope could ever scale up. huskarl
-  refuses to start in that state — it is a silent, healthy-looking failure.
+- if a scope is idle, keep `idle_per_scope` runners warm;
+- if a scope is active, target up to `warm_per_active_scope` runners (subject to the global cap and memory guard);
+- stop only idle, redundant replicas after a quiet drain grace period.
 
-## Install
+Busy detection is based on whether a `Runner.Worker` child exists under the runner unit's main process, so it does not depend on job hooks.
+
+## Requirements
+
+- Linux with `systemd`
+- Python 3.11 or newer
+- Root privileges to manage runner units and inspect process state
+- GitHub Actions self-hosted runner systemd units already installed/configured
+- A GitHub token with access to read workflow run state for the watched repos/orgs
+
+## Repository layout
+
+```text
+.
+├── huskarl/               # application package
+├── systemd/huskarl.service
+├── tests/test_planner.py
+├── huskarl.example.toml
+├── CONTRIBUTING.md
+├── LICENSE
+└── README.md
+```
+
+## Installation
+
+### 1. Get the code
+
+```bash
+git clone https://github.com/brrrassica/huskarl.git
+cd huskarl
+```
+
+You can run from source with `python3 -m huskarl ...`, or install it as a package:
+
+```bash
+python3 -m pip install .
+```
+
+### 2. Create config and state locations
 
 ```bash
 sudo install -d -m 0700 /etc/huskarl /var/lib/huskarl
 sudo cp huskarl.example.toml /etc/huskarl/huskarl.toml
-sudo vim /etc/huskarl/huskarl.toml          # set watch_repos for your org scope
+sudo $EDITOR /etc/huskarl/huskarl.toml
+```
 
-# Token: prefer a file over an env var so `gh auth switch` cannot break it.
-gh auth token --user brrrassica | sudo tee /etc/huskarl/token >/dev/null
+Configure:
+
+- global policy values (`poll_interval`, `idle_per_scope`, `warm_per_active_scope`, `global_max_busy`, etc.),
+- each `[[scope]]` with explicit `runner_units`,
+- `repo` for repo scopes and/or `watch_repos` for org scopes.
+
+> **Important:** scopes are explicit in config. Do not infer scope ownership from unit names; mismatches can route work incorrectly.
+
+### 3. Provide a GitHub token
+
+Prefer a token file over an environment variable so local auth changes do not break the daemon:
+
+```bash
+gh auth token --user <github-user> | sudo tee /etc/huskarl/token >/dev/null
 sudo chmod 600 /etc/huskarl/token
+```
 
-sudo cp systemd/huskarl.service /etc/systemd/system/
+Make sure the token can read the workflow/run data needed for your watched repos or organizations.
+
+### 4. Install the systemd unit
+
+A sample unit is provided at [`systemd/huskarl.service`](systemd/huskarl.service). Copy and adjust it for your environment (paths, working directory, `PYTHONPATH` / installed command):
+
+```bash
+sudo cp systemd/huskarl.service /etc/systemd/system/huskarl.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now huskarl
+```
 
-# Stop the runner units from autostarting at boot; huskarl owns their lifecycle.
+If huskarl should own runner lifecycle, disable autostart for runner units:
+
+```bash
 sudo systemctl disable 'actions.runner.*'
 ```
 
 ## Usage
 
 ```bash
-huskarl validate          # config + unit inventory check
-huskarl status            # snapshot: up / busy / queued per scope
-sudo huskarl once --dry-run   # show the plan, change nothing
+huskarl validate              # config + unit inventory check
+huskarl status                # snapshot: up / busy / queued per scope
+sudo huskarl once --dry-run   # compute and show a plan without applying it
 sudo huskarl once             # apply one reconcile pass
+sudo huskarl run              # run the daemon loop (normally via systemd)
+```
+
+When running from source without installing:
+
+```bash
+python3 -m huskarl validate -c /path/to/huskarl.toml
+```
+
+View logs with:
+
+```bash
 journalctl -u huskarl -f
 ```
 
-`huskarl` is importable directly (`python3 -m huskarl ...`) but is not on
-`PATH`; use the module form or add a symlink.
+## Configuration notes
+
+| Setting | Default (example) | Purpose |
+| --- | ---: | --- |
+| `poll_interval` | `20` | Seconds between GitHub API polls |
+| `idle_per_scope` | `1` | Runners kept warm per idle scope |
+| `warm_per_active_scope` | `3` | Target runners per active scope |
+| `global_max_busy` | `12` | Hard ceiling on running listeners fleet-wide |
+| `mem_guard_mib` | `4096` | Minimum MemAvailable required to scale up |
+| `drain_grace_seconds` | `120` | Quiet time before draining idle replicas |
+| `start_timeout_seconds` | `90` | Max wait for a runner to start |
+| `state_file` | `/var/lib/huskarl/state.json` | Runtime state snapshot path |
+
+### Invariants worth knowing
+
+- **Busy runners are never stopped.** If every candidate is busy, draining is deferred.
+- **Failed polls never shrink a scope.** Unknown state preserves current capacity.
+- **Memory pressure blocks scale-ups only.** Draining idle listeners remains allowed.
+- **Only redundant replicas stop.** Primaries (no `-N` suffix) survive.
+- **Idle floors are never trimmed.** The global cap applies to burst capacity above floors.
+- **Cap must exceed total floors.** `idle_per_scope × number_of_scopes` must be below `global_max_busy`, or huskarl refuses to start.
 
 ## API budget
 
-Each poll costs `2 x len(watch_repos)` requests per scope, every
-`poll_interval` seconds. At the shipped defaults (8 watched repos, 20 s) that is
-~2880 requests/hour against the 5000/hour authenticated limit. Adding repos to
-an org scope raises this linearly — check the arithmetic before growing the
-list, or raise `poll_interval`. huskarl warns at 15% remaining budget.
+Each poll costs `2 × len(watch_repos)` requests per scope every `poll_interval` seconds.
 
-## Tests
+With the shipped example (8 watched repos, 20 s): ~2,880 requests/hour against GitHub's 5,000/hour authenticated limit. Adding watched repos increases usage linearly — adjust `poll_interval` or the watch list accordingly. huskarl warns when the remaining budget gets low.
+
+## Testing
 
 ```bash
-python3 tests/test_planner.py     # no deps, no root, no network
+python3 tests/test_planner.py
 ```
 
-The planner is a pure function, so every policy rule above is asserted without
-touching systemd.
+The planner is a pure function, so policy rules are exercised without touching systemd.
 
-## Scope mapping
+## Development
 
-Scopes are explicit in config rather than parsed from unit names. The unit-name
-token (`acabtech-ESP32_SNMPv3`, `brrrassica-openrator`, ...) is a lossy encoding
-of the repo (underscores, dashes, owner case), and a wrong guess would point a
-scope at the wrong repo's queue. Listing units explicitly makes a typo a
-startup warning instead of a silent misroute.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development and contribution guidelines.
 
-`attic/` holds the superseded first-draft modules (hook-based busy detection,
-YAML config); they are not imported.
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
