@@ -14,6 +14,7 @@ import sys
 from . import config as config_mod
 from . import log, mem, planner, units
 from .daemon import Daemon, build_poller
+from .github import GitHubError
 
 
 def _fmt_pct(v: float | None) -> str:
@@ -112,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except config_mod.ConfigError as exc:
         print(f"config error: {exc}", file=sys.stderr)
+        return 2
+    except GitHubError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130

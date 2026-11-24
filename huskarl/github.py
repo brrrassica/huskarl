@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from email.utils import parsedate_to_datetime
 
 from . import log
 from .config import Scope
@@ -33,6 +34,27 @@ class RateLimited(GitHubError):
     def __init__(self, wait: int) -> None:
         super().__init__(f"rate limited for {wait}s")
         self.wait = wait
+
+
+def _retry_after_seconds(value: str | None) -> int:
+    """Parse a Retry-After header as delta-seconds or HTTP-date, else 60s."""
+    if not value:
+        return 60
+    try:
+        return int(value.strip())
+    except ValueError:
+        pass
+    try:
+        dt = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return 60
+    if dt is None:
+        return 60
+    try:
+        wait = int(dt.timestamp() - time.time())
+    except (OSError, OverflowError, ValueError):
+        return 60
+    return wait if wait > 0 else 60
 
 
 class Poller:
@@ -67,7 +89,7 @@ class Poller:
             remaining = hdrs.get("X-RateLimit-Remaining")
             # 403 + exhausted quota, or 429, means back off rather than fail.
             if exc.code in (403, 429) and (retry_after or remaining == "0"):
-                wait = int(retry_after) if retry_after else 60
+                wait = _retry_after_seconds(retry_after)
                 self._blocked_until = time.monotonic() + wait
                 log.warn(f"GitHub rate limited; backing off {wait}s")
                 raise RateLimited(wait) from None
