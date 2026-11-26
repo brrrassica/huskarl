@@ -158,6 +158,11 @@ def load(path: str | None = None) -> Config:
 
         watch_raw = entry.get("watch_repos")
         if watch_raw is None:
+            if not repo:
+                raise ConfigError(
+                    f"scope {name}: org scopes have no 'repo', so 'watch_repos' "
+                    "is required (an empty default would poll repos//actions/runs)"
+                )
             watch = (repo,)
         else:
             if not isinstance(watch_raw, list) or not watch_raw:
