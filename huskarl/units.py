@@ -76,12 +76,30 @@ def is_ready(state: tuple[str, str]) -> bool:
     return state[0] == "active" and state[1] in _READY_SUBSTATES
 
 
+class MainPIDUnknown(RuntimeError):
+    """A MainPID probe failed; the caller must not assume the unit is idle."""
+
+
 def main_pid(unit: str) -> int:
-    cp = _run(["systemctl", "show", unit, "-p", "MainPID", "--value"], timeout=20)
+    """Return the unit MainPID, or 0 when systemd reports no main process.
+
+    Raises MainPIDUnknown when the probe itself fails so callers can fail
+    closed instead of mistaking an indeterminate result for "idle".
+    """
     try:
-        return int(cp.stdout.strip() or 0)
-    except ValueError:
-        return 0
+        cp = _run(["systemctl", "show", unit, "-p", "MainPID", "--value"], timeout=20)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise MainPIDUnknown(f"{unit}: MainPID probe failed: {exc}") from exc
+    if cp.returncode != 0:
+        msg = cp.stderr.strip() or cp.stdout.strip() or f"rc={cp.returncode}"
+        raise MainPIDUnknown(f"{unit}: MainPID probe failed: {msg}")
+    raw = cp.stdout.strip()
+    if not raw:
+        raise MainPIDUnknown(f"{unit}: MainPID probe returned empty output")
+    try:
+        return int(raw)
+    except ValueError as exc:
+        raise MainPIDUnknown(f"{unit}: MainPID probe returned {raw!r}") from exc
 
 
 def _children(pid: int) -> list[int]:
@@ -144,7 +162,11 @@ def worker_pids(main_pid_value: int) -> tuple[int, ...]:
 
 
 def is_busy(unit: str) -> bool:
-    return bool(worker_pids(main_pid(unit)))
+    try:
+        return bool(worker_pids(main_pid(unit)))
+    except MainPIDUnknown as exc:
+        log.warn(f"{exc}; treating as busy to avoid stopping a live job")
+        return True
 
 
 def start(unit: str, timeout: float = 90.0) -> bool:
