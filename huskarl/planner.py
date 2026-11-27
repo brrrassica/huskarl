@@ -139,12 +139,17 @@ def plan(config: Config, views: list[ScopeView], now: float,
     # when work arrives. Trimming them to satisfy the cap would starve every
     # scope simultaneously, which is how a fleet ends up all-floor and unable
     # to scale at all. Only capacity ABOVE the floor competes for the cap.
+    #
+    # Scopes whose last poll failed are also untrimmable: "poll failed, hold"
+    # means unknown state preserves current capacity. Cutting them under cap
+    # pressure would stop runners we cannot prove are unnecessary.
     over = sum(result.want.values()) - config.global_max_busy
     if over > 0:
         # Trim scopes above their floor, least pending work first, so a scope
         # with a real queue keeps its extra runners ahead of an idling one.
         order = sorted(
-            (v for v in views if result.want[v.scope.name] > floor_for(config, v.scope)),
+            (v for v in views
+             if not v.poll_error and result.want[v.scope.name] > floor_for(config, v.scope)),
             key=lambda v: (v.pending, -result.want[v.scope.name]),
         )
         for view in order:
@@ -158,7 +163,11 @@ def plan(config: Config, views: list[ScopeView], now: float,
                 over -= cut
                 result.notes[name] += f"; global cap to {result.want[name]}"
         if over > 0:
+            held = [v.scope.name for v in views
+                    if v.poll_error and result.want[v.scope.name] > floor_for(config, v.scope)]
             log_msg = f"cannot satisfy global_max_busy, still {over} over"
+            if held:
+                log_msg += f"; holding poll-error scopes: {', '.join(sorted(held))}"
             result.notes.setdefault("_global", log_msg)
 
     # --- memory guard: block scale-ups only --------------------------------

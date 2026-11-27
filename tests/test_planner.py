@@ -104,6 +104,21 @@ def test_poll_error_holds_state_never_shrinks():
     assert p.actions == []
 
 
+def test_poll_error_scope_not_trimmed_under_global_cap():
+    """A poll-error scope must hold; cap pressure trims active scopes instead."""
+    err = mk_scope("broken", 3)
+    busy = mk_scope("busy", 3)
+    views = [
+        mk_view(err, up=3, quiet_since=0.0, poll_error="HTTP 502"),
+        mk_view(busy, up=1, queued=9),
+    ]
+    p = plan(cfg(global_max_busy=4, warm_per_active_scope=3), views,
+             now=1000.0, mem_available_mib=20000)
+    assert p.want["broken"] == 3, "poll-error scope must not be shrunk under cap pressure"
+    assert p.want["busy"] == 1, "active scope absorbs cap pressure, not the unknown one"
+    assert all(a.scope != "broken" for a in p.stops)
+
+
 def test_memory_guard_blocks_scale_up_but_allows_drain():
     s = mk_scope("openrator", 3)
     p = plan(cfg(mem_guard_mib=4096), [mk_view(s, up=1, queued=3)],
