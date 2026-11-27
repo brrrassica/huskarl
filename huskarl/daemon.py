@@ -59,7 +59,8 @@ class Daemon:
                 self._sleep(backoff)
                 continue
             self._sleep(self.cfg.poll_interval)
-        self.state.save()
+        if not self.dry_run:
+            self.state.save()
         log.info("huskarl stopped")
         return 0
 
@@ -92,10 +93,11 @@ class Daemon:
                 log.warn(f"{scope.name}: poll error: {err}")
 
             has_work = not err and (queued + running_jobs) > 0
-            if has_work:
-                self.state.note_active(scope.name)
-            elif not err:
-                self.state.note_quiet(scope.name, now)
+            if do_apply:
+                if has_work:
+                    self.state.note_active(scope.name)
+                elif not err:
+                    self.state.note_quiet(scope.name, now)
 
             views.append(planner.ScopeView(
                 scope=scope,
@@ -115,7 +117,8 @@ class Daemon:
         if do_apply and not plan.empty:
             self._apply(plan)
 
-        self.state.save()
+        if do_apply:
+            self.state.save()
         return plan
 
     def _check_budget(self) -> None:
