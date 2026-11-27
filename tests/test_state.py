@@ -1,0 +1,124 @@
+"""State persistence tests."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from huskarl.state import State
+
+
+def _write(path: str, data: dict) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+
+
+def test_malformed_quiet_since_epoch_does_not_brick(tmp_path=None):
+    import tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.json")
+    _write(path, {"myscope": {"quiet_since_epoch": "soon", "boot_id": "b1"}})
+    st = State(path)
+    st.load()
+    # malformed epoch dropped, so quiet_since is absent rather than raising
+    assert "quiet_since_epoch" not in st.data.get("myscope", {})
+    assert st.quiet_since("myscope") is None
+
+
+def test_malformed_started_epoch_ignored(tmp_path=None):
+    import tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.json")
+    _write(path, {"_units": {"u.service": {"started_epoch": "nope"}}})
+    st = State(path)
+    st.load()
+    assert st.recently_started(9999) == set()
+
+
+def test_malformed_epoch_fields_sanitized_on_load():
+    import tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.json")
+    _write(path, {
+        "s": {
+            "quiet_since_epoch": "soon",
+            "last_active_epoch": [],
+            "last_quiet_seen_epoch": {},
+            "boot_id": "b1",
+        },
+        "_units": {"u.service": {"started_epoch": {"bad": True}}},
+    })
+    st = State(path)
+    st.load()
+    entry = st.data["s"]
+    assert "quiet_since_epoch" not in entry
+    assert "last_active_epoch" not in entry
+    assert "last_quiet_seen_epoch" not in entry
+    assert entry["boot_id"] == "b1"
+    assert st.data["_units"]["u.service"] == {}
+
+
+def test_quiet_since_tolerates_malformed_in_memory_value():
+    import tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.json")
+    st = State(path)
+    st.data = {"s": {"quiet_since_epoch": "soon", "boot_id": st.boot_id}}
+    assert st.quiet_since("s") is None
+
+
+def test_note_quiet_resets_stale_epoch_on_boot_change():
+    import tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.json")
+    old_boot = "old-boot"
+    st = State(path)
+    st.data = {
+        "s": {
+            "quiet_since_epoch": time.time() - 86400,
+            "boot_id": old_boot,
+        }
+    }
+    assert st.boot_id != old_boot
+    # Simulate first quiet poll on this boot.
+    st.note_quiet("s", time.monotonic())
+    qs = st.quiet_since("s")
+    assert qs is not None
+    # Should be recent (this boot), not a day old.
+    assert time.monotonic() - qs < 5.0
+    assert st.data["s"]["boot_id"] == st.boot_id
+
+
+def test_note_quiet_keeps_epoch_on_same_boot():
+    import tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.json")
+    st = State(path)
+    st.data = {
+        "s": {
+            "quiet_since_epoch": time.time() - 300,
+            "boot_id": st.boot_id,
+        }
+    }
+    before = st.data["s"]["quiet_since_epoch"]
+    st.note_quiet("s", time.monotonic())
+    assert st.data["s"]["quiet_since_epoch"] == before
+
+
+if __name__ == "__main__":
+    import tempfile, shutil
+    failed = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except AssertionError as exc:
+                failed += 1
+                print(f"FAIL {name}: {exc}")
+    print(f"\n{'FAILED' if failed else 'ALL PASS'} ({failed} failures)")
+    raise SystemExit(1 if failed else 0)

@@ -35,12 +35,42 @@ class State:
             with open(self.path, encoding="utf-8") as fh:
                 raw = json.load(fh)
             if isinstance(raw, dict):
-                self.data = {k: v for k, v in raw.items() if isinstance(v, dict)}
+                self.data = {}
+                for k, v in raw.items():
+                    if not isinstance(v, dict):
+                        continue
+                    if k == "_units":
+                        units = {}
+                        for unit, info in v.items():
+                            if isinstance(info, dict):
+                                units[unit] = self._sanitize_epochs(info)
+                        self.data[k] = units
+                    else:
+                        self.data[k] = self._sanitize_epochs(v)
         except FileNotFoundError:
             self.data = {}
         except (OSError, json.JSONDecodeError) as exc:
             log.warn(f"state unreadable ({exc}); starting fresh")
             self.data = {}
+
+    @staticmethod
+    def _sanitize_epochs(entry: dict) -> dict:
+        """Drop epoch fields that cannot be parsed as floats.
+
+        A hand-edited or partially-repaired state file must not brick every
+        future tick: bad timestamps are treated as absent so the governor can
+        recover on its own.
+        """
+        out = dict(entry)
+        for key in list(out):
+            if not (key == "started_epoch" or key.endswith("_epoch")):
+                continue
+            try:
+                float(out[key])
+            except (TypeError, ValueError):
+                log.warn(f"state: dropping malformed {key}={out[key]!r}")
+                out.pop(key, None)
+        return out
 
     def save(self) -> None:
         tmp = f"{self.path}.tmp"
@@ -70,12 +100,16 @@ class State:
             # only once we have observed quiet on THIS boot, so we do not act
             # on a stale timestamp.
             return None
-        age = time.time() - float(entry["quiet_since_epoch"])
+        try:
+            age = time.time() - float(entry["quiet_since_epoch"])
+        except (TypeError, ValueError):
+            return None
         return time.monotonic() - max(0.0, age)
 
     def note_quiet(self, scope: str, mono_now: float) -> None:
         entry = self.data.setdefault(scope, {})
-        entry.setdefault("quiet_since_epoch", time.time())
+        if entry.get("boot_id") != self.boot_id or "quiet_since_epoch" not in entry:
+            entry["quiet_since_epoch"] = time.time()
         entry["boot_id"] = self.boot_id
         entry["last_quiet_seen_epoch"] = time.time()
 
@@ -96,8 +130,12 @@ class State:
         if within_seconds <= 0:
             return set()
         cutoff = time.time() - within_seconds
-        return {
-            unit
-            for unit, info in self.data.get("_units", {}).items()
-            if float(info.get("started_epoch", 0)) > cutoff
-        }
+        recent: set[str] = set()
+        for unit, info in self.data.get("_units", {}).items():
+            try:
+                started = float(info.get("started_epoch", 0))
+            except (TypeError, ValueError):
+                continue
+            if started > cutoff:
+                recent.add(unit)
+        return recent
