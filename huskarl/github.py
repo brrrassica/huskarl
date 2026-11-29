@@ -6,6 +6,7 @@ that scope's runners can serve.
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -65,7 +66,23 @@ class Poller:
         self._ttl = cache_ttl
         self._timeout = timeout
         self._cache: dict[str, tuple[float, int]] = {}
+        self._neg_cache: dict[str, tuple[float, GitHubError]] = {}
         self._blocked_until = 0.0
+        self._rate_remaining = 0
+        self._rate_limit = 0
+
+    def _capture_rate_headers(self, headers: object) -> None:
+        if not headers:
+            return
+        try:
+            remaining = headers.get("X-RateLimit-Remaining")
+            limit = headers.get("X-RateLimit-Limit")
+            if remaining is not None:
+                self._rate_remaining = int(remaining)
+            if limit is not None:
+                self._rate_limit = int(limit)
+        except (TypeError, ValueError):
+            pass
 
     def _get(self, path: str, params: dict | None = None) -> dict:
         if time.monotonic() < self._blocked_until:
@@ -82,6 +99,7 @@ class Poller:
         })
         try:
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+                self._capture_rate_headers(resp.headers)
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             hdrs = exc.headers or {}
@@ -100,8 +118,12 @@ class Poller:
             raise GitHubError(f"HTTP {exc.code} for {path}") from None
         except urllib.error.URLError as exc:
             raise GitHubError(f"network error for {path}: {exc.reason}") from None
-        except (TimeoutError, json.JSONDecodeError):
+        except http.client.HTTPException as exc:
+            raise GitHubError(f"bad response for {path}: {exc}") from None
+        except (json.JSONDecodeError, UnicodeDecodeError):
             raise GitHubError(f"bad response for {path}") from None
+        except OSError as exc:
+            raise GitHubError(f"network error for {path}: {exc}") from None
 
     def _count(self, repo: str, status: str) -> int:
         key = f"{repo}:{status}"
@@ -109,11 +131,22 @@ class Poller:
         hit = self._cache.get(key)
         if hit and now - hit[0] < self._ttl:
             return hit[1]
-        data = self._get(f"repos/{repo}/actions/runs",
-                         {"status": status, "per_page": 1})
-        if "total_count" not in data:
-            raise GitHubError(f"no total_count for {repo} {status}")
-        count = int(data["total_count"])
+        neg = self._neg_cache.get(key)
+        if neg and now - neg[0] < min(60.0, self._ttl * 2):
+            raise neg[1]
+        try:
+            data = self._get(f"repos/{repo}/actions/runs",
+                             {"status": status, "per_page": 1})
+            if "total_count" not in data:
+                raise GitHubError(f"no total_count for {repo} {status}")
+            count = int(data["total_count"])
+        except RateLimited:
+            raise
+        except GitHubError as exc:
+            self._neg_cache[key] = (now, exc)
+            raise
+        self._cache.pop(key, None)  # should not exist, but be tidy
+        self._neg_cache.pop(key, None)
         self._cache[key] = (now, count)
         return count
 
@@ -135,13 +168,12 @@ class Poller:
         return queued, running, ""
 
     def budget(self) -> tuple[int, int]:
-        """(remaining, limit) for the core REST bucket; (0,0) when unknown."""
-        try:
-            data = self._get("rate_limit")
-        except GitHubError:
-            return 0, 0
-        core = data.get("resources", {}).get("core", {})
-        return int(core.get("remaining", 0)), int(core.get("limit", 0))
+        """(remaining, limit) for the core REST bucket; (0,0) when unknown.
+
+        Derived from response headers captured on normal API calls, so checking
+        the budget does not itself spend quota.
+        """
+        return self._rate_remaining, self._rate_limit
 
     def token_ok(self) -> bool:
         try:

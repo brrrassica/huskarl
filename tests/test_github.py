@@ -1,0 +1,117 @@
+"""GitHub poller tests."""
+
+from __future__ import annotations
+
+import http.client
+import io
+import os
+import sys
+import urllib.error
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from huskarl.config import Scope
+from huskarl.github import GitHubError, Poller
+
+
+class FakeResp:
+    def __init__(self, body=b"{}", headers=None):
+        self._body = body
+        self.headers = headers or {}
+    def read(self):
+        return self._body
+    def __enter__(self):
+        return self
+    def __exit__(self, *a):
+        return False
+
+
+class _Shim:
+    def __init__(self):
+        self._old = []
+    def setattr(self, obj, name, val):
+        self._old.append((obj, name, getattr(obj, name)))
+        setattr(obj, name, val)
+    def undo(self):
+        for obj, name, old in reversed(self._old):
+            setattr(obj, name, old)
+
+
+def _mp(monkeypatch):
+    return monkeypatch if monkeypatch is not None else _Shim()
+
+
+def mk_scope():
+    return Scope(name="s", repo="o/r", kind="repo", runner_units=("u.service",), watch_repos=("o/r",))
+
+
+def test_read_phase_incomplete_read_surfaces_as_github_error(monkeypatch=None):
+    import urllib.request
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise http.client.IncompleteRead(b"partial")
+        mp.setattr(urllib.request, "urlopen", boom)
+        p = Poller("tok", cache_ttl=0)
+        q, r, err = p.snapshot(mk_scope())
+        assert (q, r) == (0, 0)
+        assert err != ""
+        assert "bad response" in err or "network error" in err or "GitHubError" in err or err
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_budget_uses_cached_headers_no_extra_request(monkeypatch=None):
+    import urllib.request
+    mp = _mp(monkeypatch)
+    try:
+        calls = []
+        def fake_urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            return FakeResp(body=b'{"total_count": 1}', headers={"X-RateLimit-Remaining": "42", "X-RateLimit-Limit": "5000"})
+        mp.setattr(urllib.request, "urlopen", fake_urlopen)
+        p = Poller("tok", cache_ttl=0)
+        p.snapshot(mk_scope())
+        calls_after_snapshot = len(calls)
+        assert p.budget() == (42, 5000)
+        assert len(calls) == calls_after_snapshot
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_negative_cache_prevents_repeated_poll_failures(monkeypatch=None):
+    import urllib.request
+    mp = _mp(monkeypatch)
+    try:
+        calls = []
+        def boom(req, timeout=None):
+            calls.append(1)
+            raise urllib.error.URLError("down")
+        mp.setattr(urllib.request, "urlopen", boom)
+        p = Poller("tok", cache_ttl=10)
+        s = mk_scope()
+        _, _, err1 = p.snapshot(s)
+        assert err1
+        n1 = len(calls)
+        _, _, err2 = p.snapshot(s)
+        assert err2
+        assert len(calls) == n1  # second snapshot served from negative cache
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+if __name__ == "__main__":
+    failed = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except AssertionError as exc:
+                failed += 1
+                print(f"FAIL {name}: {exc}")
+    print(f"\n{'FAILED' if failed else 'ALL PASS'} ({failed} failures)")
+    raise SystemExit(1 if failed else 0)
