@@ -109,6 +109,17 @@ def test_note_quiet_keeps_epoch_on_same_boot():
     assert st.data["s"]["quiet_since_epoch"] == before
 
 
+def test_save_creates_state_file_with_0600():
+    import stat, tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.json")
+    st = State(path)
+    st.data = {"s": {"quiet_since_epoch": 1.0}}
+    st.save()
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    assert mode == 0o600, oct(mode)
+
+
 if __name__ == "__main__":
     import tempfile, shutil
     failed = 0
