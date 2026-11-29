@@ -95,6 +95,45 @@ def test_is_busy_false_when_no_main_pid(monkeypatch=None):
             mp.undo()
 
 
+def test_start_returns_false_on_timeout(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(cmd="systemctl", timeout=90)
+        mp.setattr(units, "_run", boom)
+        assert units.start("x.service") is False
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_stop_returns_false_on_oserror(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise OSError("no systemd")
+        mp.setattr(units, "_run", boom)
+        assert units.stop("x.service") is False
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_disable_calls_systemctl_disable(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        calls = []
+        def fake_run(argv, timeout=30):
+            calls.append(argv)
+            return CP()
+        mp.setattr(units, "_run", fake_run)
+        assert units.disable("x.service") is True
+        assert calls == [["systemctl", "disable", "x.service"]]
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

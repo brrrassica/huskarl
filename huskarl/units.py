@@ -171,7 +171,11 @@ def is_busy(unit: str) -> bool:
 
 def start(unit: str, timeout: float = 90.0) -> bool:
     log.info(f"start {unit}")
-    cp = _run(["systemctl", "start", unit], timeout=timeout)
+    try:
+        cp = _run(["systemctl", "start", unit], timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log.error(f"start {unit} failed: {exc}")
+        return False
     if cp.returncode != 0:
         log.error(f"start {unit} failed: {cp.stderr.strip() or cp.stdout.strip()}")
         return False
@@ -180,7 +184,11 @@ def start(unit: str, timeout: float = 90.0) -> bool:
 
 def stop(unit: str, timeout: float = 120.0) -> bool:
     log.info(f"stop {unit}")
-    cp = _run(["systemctl", "stop", unit], timeout=timeout)
+    try:
+        cp = _run(["systemctl", "stop", unit], timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log.error(f"stop {unit} failed: {exc}")
+        return False
     if cp.returncode != 0:
         log.error(f"stop {unit} failed: {cp.stderr.strip() or cp.stdout.strip()}")
         return False
@@ -198,11 +206,11 @@ def wait_ready(unit: str, timeout: float) -> bool:
     return is_ready(unit_states([unit]).get(unit, ("unknown", "unknown")))
 
 
-def mask(unit: str) -> bool:
+def disable(unit: str) -> bool:
     """Prevent autostart at boot so only huskarl brings runners up.
 
-    `disable` alone still lets a unit start if something pulls it in; masking
-    only blocks enablement, and `systemctl start` still works on a masked unit.
+    `disable` does not prevent a unit from starting if something pulls it in
+    as a dependency; it only removes enablement symlinks.
     """
     cp = _run(["systemctl", "disable", unit], timeout=30)
     if cp.returncode != 0:

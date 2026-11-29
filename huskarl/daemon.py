@@ -114,11 +114,12 @@ class Daemon:
         self._log_plan(plan, views)
         self._check_budget()
 
-        if do_apply and not plan.empty:
-            self._apply(plan)
-
-        if do_apply:
-            self.state.save()
+        try:
+            if do_apply and not plan.empty:
+                self._apply(plan)
+        finally:
+            if do_apply:
+                self.state.save()
         return plan
 
     def _check_budget(self) -> None:
