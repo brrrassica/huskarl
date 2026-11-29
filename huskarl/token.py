@@ -45,6 +45,7 @@ def parse_gh_hosts(path: str = GH_HOSTS, account: str | None = None) -> str:
     in_users = False
     users_indent = -1
     current_user: str | None = None
+    default_user = ""
     default_token = ""
     user_tokens: dict[str, str] = {}
 
@@ -81,10 +82,16 @@ def parse_gh_hosts(path: str = GH_HOSTS, account: str | None = None) -> str:
                 continue
         elif line.startswith("oauth_token:"):
             default_token = line.split(":", 1)[1].strip().strip("'\"")
+        elif line.startswith("user:"):
+            default_user = line.split(":", 1)[1].strip().strip("'\"")
 
     if account:
         return user_tokens.get(account, "")
-    return default_token or (next(iter(user_tokens.values()), ""))
+    if default_user and user_tokens.get(default_user):
+        return user_tokens[default_user]
+    if default_token:
+        return default_token
+    return ""
 
 
 def resolve(explicit_file: str | None = None) -> str:
@@ -99,10 +106,9 @@ def resolve(explicit_file: str | None = None) -> str:
     if val:
         return val
 
-    for account in ("brrrassica", None):
-        val = parse_gh_hosts(GH_HOSTS, account)
-        if val:
-            return val
+    val = parse_gh_hosts(GH_HOSTS)
+    if val:
+        return val
 
     raise TokenError(
         f"no GitHub token: set HUSKARL_GITHUB_TOKEN, write {path}, "
