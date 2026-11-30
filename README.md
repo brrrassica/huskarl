@@ -149,7 +149,7 @@ journalctl -u huskarl -f
 - **Busy runners are never stopped.** If every candidate is busy, draining is deferred.
 - **Failed polls never shrink a scope.** Unknown state preserves current capacity.
 - **Memory pressure blocks scale-ups only.** Draining idle listeners remains allowed.
-- **Only redundant replicas stop.** Primaries (no `-N` suffix) survive.
+- **Drains stop highest replica numbers first.** Primaries (no `-N` suffix) survive unless a scope drains fully to floor 0 (`idle_per_scope: 0`).
 - **Idle floors are never trimmed.** The global cap applies to burst capacity above floors.
 - **Cap must exceed total floors.** `idle_per_scope × number_of_scopes` must be below `global_max_busy`, or huskarl refuses to start.
 
