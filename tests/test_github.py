@@ -103,6 +103,25 @@ def test_negative_cache_prevents_repeated_poll_failures(monkeypatch=None):
             mp.undo()
 
 
+def test_http_error_captures_rate_limit_headers(monkeypatch=None):
+    import urllib.request, email.message
+    mp = _mp(monkeypatch)
+    try:
+        hdrs = email.message.Message()
+        hdrs["X-RateLimit-Remaining"] = "0"
+        hdrs["X-RateLimit-Limit"] = "5000"
+        hdrs["Retry-After"] = "60"
+        def boom(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 403, "forbidden", hdrs, io.BytesIO(b""))
+        mp.setattr(urllib.request, "urlopen", boom)
+        p = Poller("tok", cache_ttl=0)
+        p.snapshot(mk_scope())
+        assert p.budget() == (0, 5000)
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

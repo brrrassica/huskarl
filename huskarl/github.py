@@ -103,6 +103,7 @@ class Poller:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
             hdrs = exc.headers or {}
+            self._capture_rate_headers(hdrs)
             retry_after = hdrs.get("Retry-After")
             remaining = hdrs.get("X-RateLimit-Remaining")
             # 403 + exhausted quota, or 429, means back off rather than fail.
