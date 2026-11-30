@@ -82,7 +82,8 @@ def _int(raw: dict[str, Any], key: str, default: int, minimum: int) -> int:
 
 
 def _repo_ok(value: Any, label: str) -> str:
-    if not isinstance(value, str) or value.count("/") != 1 or value.startswith("/"):
+    parts = value.split("/") if isinstance(value, str) else []
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
         raise ConfigError(f"{label}: expected 'owner/name', got {value!r}")
     return value
 
@@ -132,6 +133,10 @@ def load(path: str | None = None) -> Config:
         name = entry["name"]
         if not isinstance(name, str) or not name:
             raise ConfigError(f"scope #{idx}: name must be a non-empty string")
+        if name.startswith("_"):
+            # State reserves top-level keys starting with `_` for its own
+            # bookkeeping (e.g. `_units`), so a scope must never take one.
+            raise ConfigError(f"scope #{idx}: name must not start with '_' (reserved)")
         kind = entry["kind"]
         if kind not in VALID_KINDS:
             raise ConfigError(f"scope {name}: kind must be one of {VALID_KINDS}")
@@ -167,7 +172,19 @@ def load(path: str | None = None) -> Config:
         else:
             if not isinstance(watch_raw, list) or not watch_raw:
                 raise ConfigError(f"scope {name}: watch_repos must be a non-empty list")
-            watch = tuple(_repo_ok(r, f"scope {name} watch_repos") for r in watch_raw)
+            # Duplicates would silently double the per-poll request count
+            # against the same API budget as a duplicated unit or scope name.
+            seen_watch: set[str] = set()
+            watch: list[str] = []
+            for watched in watch_raw:
+                watched = _repo_ok(watched, f"scope {name} watch_repos")
+                if watched in seen_watch:
+                    raise ConfigError(
+                        f"scope {name}: duplicate watch_repos entry: {watched}"
+                    )
+                seen_watch.add(watched)
+                watch.append(watched)
+            watch = tuple(watch)
 
         scopes.append(
             Scope(

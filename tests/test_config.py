@@ -1,0 +1,160 @@
+"""Config validation tests."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from huskarl.config import ConfigError, load
+
+
+def _write_config(data: str) -> str:
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "huskarl.toml")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(data)
+    return path
+
+
+def _load_toml(body: str):
+    return load(_write_config(body))
+
+
+def test_repo_empty_name_segment_raises():
+    for body in (
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/"
+runner_units = ["r1.service"]
+""",
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["r1.service"]
+watch_repos = ["owner/"]
+""",
+    ):
+        path = _write_config(body)
+        try:
+            load(path)
+            assert False, "expected ConfigError"
+        except ConfigError as exc:
+            msg = str(exc)
+            assert "owner/" in msg or "owner/name" in msg
+
+
+def test_repo_whitespace_only_segment_raises():
+    for bad in (" /name", "owner/ "):
+        path = _write_config(
+            f"""
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "{bad}"
+runner_units = ["r1.service"]
+"""
+        )
+        try:
+            load(path)
+            assert False, f"expected ConfigError for {bad!r}"
+        except ConfigError as exc:
+            msg = str(exc)
+            assert "owner/name" in msg or bad in msg
+
+
+def test_valid_owner_name_accepted():
+    cfg = _load_toml(
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["r1.service"]
+"""
+    )
+    assert len(cfg.scopes) == 1
+    assert cfg.scopes[0].repo == "owner/name"
+    assert cfg.scopes[0].watch_repos == ("owner/name",)
+
+
+def test_watch_repos_duplicate_raises():
+    path = _write_config(
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["r1.service"]
+watch_repos = ["owner/name", "owner/other", "owner/name"]
+"""
+    )
+    try:
+        load(path)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        assert "duplicate" in str(exc).lower()
+
+
+def test_scope_named_units_reserved_raises():
+    path = _write_config(
+        """
+[huskarl]
+[[scope]]
+name = "_units"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["r1.service"]
+"""
+    )
+    try:
+        load(path)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        assert "reserved" in str(exc).lower()
+
+
+def test_scope_named_underscore_prefix_reserved_raises():
+    path = _write_config(
+        """
+[huskarl]
+[[scope]]
+name = "_foo"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["r1.service"]
+"""
+    )
+    try:
+        load(path)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        assert "reserved" in str(exc).lower()
+
+
+if __name__ == "__main__":
+    failed = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except AssertionError as exc:
+                failed += 1
+                print(f"FAIL {name}: {exc}")
+            except Exception as exc:
+                failed += 1
+                print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+    print(f"\n{'FAILED' if failed else 'ALL PASS'} ({failed} failures)")
+    raise SystemExit(1 if failed else 0)
