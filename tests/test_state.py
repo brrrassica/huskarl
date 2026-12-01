@@ -120,6 +120,44 @@ def test_save_creates_state_file_with_0600():
     assert mode == 0o600, oct(mode)
 
 
+def test_save_fsyncs_file_and_directory(monkeypatch=None):
+    import tempfile
+    class _Shim:
+        def __init__(self):
+            self._old = []
+        def setattr(self, obj, name, val):
+            self._old.append((obj, name, getattr(obj, name)))
+            setattr(obj, name, val)
+        def undo(self):
+            for obj, name, old in reversed(self._old):
+                setattr(obj, name, old)
+    mp = monkeypatch if monkeypatch is not None else _Shim()
+    try:
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "state.json")
+        st = State(path)
+        st.data = {"s": {"k": 1}}
+        fsync_calls = []
+        real_fsync = os.fsync
+        real_open = os.open
+        def spy_fsync(fd):
+            fsync_calls.append(fd)
+            return real_fsync(fd)
+        def spy_open(p, flags, *a):
+            fd = real_open(p, flags, *a)
+            spy_open.seen.append((p, flags, fd))
+            return fd
+        spy_open.seen = []
+        mp.setattr(os, "fsync", spy_fsync)
+        mp.setattr(os, "open", spy_open)
+        st.save()
+        assert len(fsync_calls) >= 2  # file + directory
+        assert any(flags & getattr(os, "O_DIRECTORY", 0) for _, flags, _ in spy_open.seen)
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     import tempfile, shutil
     failed = 0

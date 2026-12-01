@@ -82,6 +82,8 @@ class State:
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as fh:
                     json.dump(self.data, fh, indent=2, sort_keys=True)
+                    fh.flush()
+                    os.fsync(fh.fileno())
             except Exception:
                 try:
                     os.close(fd)
@@ -90,6 +92,12 @@ class State:
                 raise
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
+            if parent:
+                dirfd = os.open(parent, os.O_DIRECTORY)
+                try:
+                    os.fsync(dirfd)
+                finally:
+                    os.close(dirfd)
         except OSError as exc:
             log.warn(f"cannot persist state: {exc}")
 
