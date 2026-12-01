@@ -122,6 +122,45 @@ def test_http_error_captures_rate_limit_headers(monkeypatch=None):
             mp.undo()
 
 
+def test_http_429_without_headers_backs_off(monkeypatch=None):
+    import urllib.request, email.message
+    mp = _mp(monkeypatch)
+    try:
+        hdrs = email.message.Message()  # no Retry-After, no X-RateLimit-*
+        def boom(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 429, "slow down", hdrs, io.BytesIO(b""))
+        mp.setattr(urllib.request, "urlopen", boom)
+        p = Poller("tok", cache_ttl=0)
+        _, _, err = p.snapshot(mk_scope())
+        assert err
+        assert p._blocked_until > 0.0
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_malformed_total_count_uses_negative_cache(monkeypatch=None):
+    import urllib.request
+    mp = _mp(monkeypatch)
+    for body in (b"[]", b'{"total_count": null}'):
+        try:
+            calls = []
+            def fake_urlopen(req, timeout=None, _calls=calls, _body=body):
+                _calls.append(1)
+                return FakeResp(body=_body, headers={"X-RateLimit-Remaining": "42"})
+            mp.setattr(urllib.request, "urlopen", fake_urlopen)
+            p = Poller("tok", cache_ttl=10)
+            _, _, err = p.snapshot(mk_scope())
+            assert err
+            n1 = len(calls)
+            _, _, err2 = p.snapshot(mk_scope())
+            assert err2
+            assert len(calls) == n1  # second snapshot served from negative cache
+        finally:
+            if hasattr(mp, "undo"):
+                mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

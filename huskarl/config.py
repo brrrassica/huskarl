@@ -83,9 +83,12 @@ def _int(raw: dict[str, Any], key: str, default: int, minimum: int) -> int:
 
 def _repo_ok(value: Any, label: str) -> str:
     parts = value.split("/") if isinstance(value, str) else []
-    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+    owner, name = (parts[0].strip(), parts[1].strip()) if len(parts) == 2 else ("", "")
+    if not owner or not name:
         raise ConfigError(f"{label}: expected 'owner/name', got {value!r}")
-    return value
+    # Return the normalized value: a raw one would carry the surrounding
+    # whitespace past validation into request URLs (repos/{repo}/actions/runs).
+    return f"{owner}/{name}"
 
 
 def load(path: str | None = None) -> Config:

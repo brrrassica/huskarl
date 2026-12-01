@@ -88,6 +88,22 @@ runner_units = ["r1.service"]
     assert cfg.scopes[0].watch_repos == ("owner/name",)
 
 
+def test_repo_whitespace_padded_value_normalized():
+    cfg = _load_toml(
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = " owner/name "
+runner_units = ["r1.service"]
+watch_repos = ["owner/other "]
+"""
+    )
+    assert cfg.scopes[0].repo == "owner/name"
+    assert cfg.scopes[0].watch_repos == ("owner/other",)
+
+
 def test_watch_repos_duplicate_raises():
     path = _write_config(
         """
