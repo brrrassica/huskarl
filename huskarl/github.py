@@ -107,7 +107,10 @@ class Poller:
             retry_after = hdrs.get("Retry-After")
             remaining = hdrs.get("X-RateLimit-Remaining")
             # 403 + exhausted quota, or 429, means back off rather than fail.
-            if exc.code in (403, 429) and (retry_after or remaining == "0"):
+            # A 429 is rate limiting by definition; GitHub secondary/abuse
+            # limiting sends it without X-RateLimit-Remaining: 0, so the
+            # header guard applies only to 403.
+            if exc.code == 429 or (exc.code == 403 and (retry_after or remaining == "0")):
                 wait = _retry_after_seconds(retry_after)
                 self._blocked_until = time.monotonic() + wait
                 log.warn(f"GitHub rate limited; backing off {wait}s")
@@ -138,9 +141,12 @@ class Poller:
         try:
             data = self._get(f"repos/{repo}/actions/runs",
                              {"status": status, "per_page": 1})
-            if "total_count" not in data:
+            if not isinstance(data, dict) or "total_count" not in data:
                 raise GitHubError(f"no total_count for {repo} {status}")
-            count = int(data["total_count"])
+            try:
+                count = int(data["total_count"])
+            except (TypeError, ValueError) as exc:
+                raise GitHubError(f"bad total_count for {repo} {status}") from exc
         except RateLimited:
             raise
         except GitHubError as exc:
