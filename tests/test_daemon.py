@@ -107,6 +107,25 @@ def test_dry_run_quiet_does_not_create_state_dir(monkeypatch=None):
             mp.undo()
 
 
+def test_apply_skips_stop_if_unit_becomes_busy(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        from huskarl import planner
+        scope = mk_scope()
+        cfg = mk_cfg(scope)
+        dm = daemon.Daemon(cfg, FakePoller(), dry_run=False)
+        _patch_common(mp, scope)
+        stopped = []
+        mp.setattr(units, "is_busy", lambda u: True)
+        mp.setattr(units, "stop", lambda u: stopped.append(u) or True)
+        plan = planner.Plan(actions=[planner.Action("stop", scope.runner_units[2], scope.name)])
+        dm._apply(plan)
+        assert stopped == []
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

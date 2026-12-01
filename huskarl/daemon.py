@@ -163,6 +163,9 @@ class Daemon:
     def _apply(self, plan: planner.Plan) -> None:
         # Stops first: frees memory and slots before starts need them.
         for action in plan.stops:
+            if units.is_busy(action.unit):
+                log.info(f"skip stop {action.unit}: became busy before apply")
+                continue
             if units.stop(action.unit):
                 self.state.forget_started(action.unit)
             else:
