@@ -139,6 +139,42 @@ def test_http_429_without_headers_backs_off(monkeypatch=None):
             mp.undo()
 
 
+def test_http_403_secondary_rate_limit_body_backs_off(monkeypatch=None):
+    import urllib.request, email.message
+    mp = _mp(monkeypatch)
+    try:
+        hdrs = email.message.Message()  # no Retry-After, no X-RateLimit-*
+        body = io.BytesIO(b'{"message": "You exceeded a secondary rate limit"}')
+        def boom(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 403, "forbidden", hdrs, body)
+        mp.setattr(urllib.request, "urlopen", boom)
+        p = Poller("tok", cache_ttl=0)
+        _, _, err = p.snapshot(mk_scope())
+        assert err
+        assert p._blocked_until > 0.0
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_http_403_without_rate_limit_markers_is_not_rate_limited(monkeypatch=None):
+    import urllib.request, email.message
+    mp = _mp(monkeypatch)
+    try:
+        hdrs = email.message.Message()  # no Retry-After, no X-RateLimit-*
+        body = io.BytesIO(b'{"message": "Must have admin rights"}')
+        def boom(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 403, "forbidden", hdrs, body)
+        mp.setattr(urllib.request, "urlopen", boom)
+        p = Poller("tok", cache_ttl=0)
+        _, _, err = p.snapshot(mk_scope())
+        assert err
+        assert p._blocked_until == 0.0
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 def test_malformed_total_count_uses_negative_cache(monkeypatch=None):
     import urllib.request
     mp = _mp(monkeypatch)

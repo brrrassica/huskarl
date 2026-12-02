@@ -106,15 +106,26 @@ class Poller:
             self._capture_rate_headers(hdrs)
             retry_after = hdrs.get("Retry-After")
             remaining = hdrs.get("X-RateLimit-Remaining")
-            # 403 + exhausted quota, or 429, means back off rather than fail.
-            # A 429 is rate limiting by definition; GitHub secondary/abuse
-            # limiting sends it without X-RateLimit-Remaining: 0, so the
-            # header guard applies only to 403.
-            if exc.code == 429 or (exc.code == 403 and (retry_after or remaining == "0")):
-                wait = _retry_after_seconds(retry_after)
-                self._blocked_until = time.monotonic() + wait
-                log.warn(f"GitHub rate limited; backing off {wait}s")
-                raise RateLimited(wait) from None
+            if exc.code == 429 or exc.code == 403:
+                if exc.code == 429 or retry_after or remaining == "0":
+                    wait = _retry_after_seconds(retry_after)
+                    self._blocked_until = time.monotonic() + wait
+                    log.warn(f"GitHub rate limited; backing off {wait}s")
+                    raise RateLimited(wait) from None
+                # Secondary/abuse limiting returns 403 with neither
+                # Retry-After nor X-RateLimit-Remaining: 0 (the marker is in
+                # the body); back off instead of re-polling into the limit.
+                # The body is inspected but never logged or included in
+                # error messages.
+                try:
+                    body = exc.read().decode("utf-8", "replace").lower()
+                except (OSError, ValueError):
+                    body = ""
+                if "secondary rate limit" in body or "abuse" in body:
+                    wait = _retry_after_seconds(retry_after)
+                    self._blocked_until = time.monotonic() + wait
+                    log.warn(f"GitHub secondary rate limited; backing off {wait}s")
+                    raise RateLimited(wait) from None
             if exc.code == 401:
                 raise GitHubError("HTTP 401 — token invalid or expired") from None
             if exc.code == 404:
