@@ -27,21 +27,26 @@ def _run(argv: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess[
 
 def list_runner_units() -> list[str]:
     """Every runner unit systemd knows about, active or not."""
-    cp = _run(["systemctl", "list-unit-files", "--no-pager", "--plain",
-               "--no-legend", f"{UNIT_PREFIX}*{UNIT_SUFFIX}"], timeout=30)
-    names = set()
-    for line in cp.stdout.splitlines():
-        parts = line.split()
-        if parts and parts[0].startswith(UNIT_PREFIX) and parts[0].endswith(UNIT_SUFFIX):
-            names.add(parts[0])
-    # logrotate leaves the primary unit sometimes unloaded; also try loaded units.
-    cp2 = _run(["systemctl", "list-units", "--all", "--no-pager", "--plain",
-                "--no-legend", "--type=service",
-                f"{UNIT_PREFIX}*{UNIT_SUFFIX}"], timeout=30)
-    for line in cp2.stdout.splitlines():
-        parts = line.split()
-        if parts and parts[0].startswith(UNIT_PREFIX) and parts[0].endswith(UNIT_SUFFIX):
-            names.add(parts[0])
+    names: set[str] = set()
+    calls = [
+        (["systemctl", "list-unit-files", "--no-pager", "--plain",
+          "--no-legend", f"{UNIT_PREFIX}*{UNIT_SUFFIX}"], 30),
+        (["systemctl", "list-units", "--all", "--no-pager", "--plain",
+          "--no-legend", "--type=service",
+          f"{UNIT_PREFIX}*{UNIT_SUFFIX}"], 30),
+    ]
+    for argv, timeout in calls:
+        try:
+            cp = _run(argv, timeout=timeout)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            # Fail closed with whatever the previous calls gathered: a hung
+            # or missing systemctl must not crash the daemon tick.
+            log.warn(f"systemctl {argv[1]} failed: {exc}")
+            break
+        for line in cp.stdout.splitlines():
+            parts = line.split()
+            if parts and parts[0].startswith(UNIT_PREFIX) and parts[0].endswith(UNIT_SUFFIX):
+                names.add(parts[0])
     return sorted(names)
 
 
@@ -49,8 +54,14 @@ def unit_states(units: list[str]) -> dict[str, tuple[str, str]]:
     """unit -> (ActiveState, SubState) in one systemctl call."""
     if not units:
         return {}
-    cp = _run(["systemctl", "show", *units,
-               "--property=Id,ActiveState,SubState", "--no-pager"], timeout=40)
+    try:
+        cp = _run(["systemctl", "show", *units,
+                   "--property=Id,ActiveState,SubState", "--no-pager"], timeout=40)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        # Fail closed: missing entries fall back to ("unknown", "unknown")
+        # via the setdefault below, so callers see unknown instead of crash.
+        log.warn(f"systemctl show failed: {exc}")
+        return {}
     states: dict[str, tuple[str, str]] = {}
     cur: dict[str, str] = {}
     for line in cp.stdout.splitlines():
@@ -212,7 +223,11 @@ def disable(unit: str) -> bool:
     `disable` does not prevent a unit from starting if something pulls it in
     as a dependency; it only removes enablement symlinks.
     """
-    cp = _run(["systemctl", "disable", unit], timeout=30)
+    try:
+        cp = _run(["systemctl", "disable", unit], timeout=30)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log.warn(f"disable {unit} failed: {exc}")
+        return False
     if cp.returncode != 0:
         log.warn(f"disable {unit} failed: {cp.stderr.strip()}")
         return False

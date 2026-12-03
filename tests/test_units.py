@@ -119,6 +119,66 @@ def test_stop_returns_false_on_oserror(monkeypatch=None):
             mp.undo()
 
 
+def test_unit_states_returns_empty_on_timeout(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(cmd="systemctl", timeout=40)
+        mp.setattr(units, "_run", boom)
+        assert units.unit_states(["x.service"]) == {}
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_unit_states_returns_empty_on_oserror(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise OSError("no systemd")
+        mp.setattr(units, "_run", boom)
+        assert units.unit_states(["x.service"]) == {}
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_list_runner_units_returns_empty_on_timeout(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(cmd="systemctl", timeout=30)
+        mp.setattr(units, "_run", boom)
+        assert units.list_runner_units() == []
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_list_runner_units_returns_empty_on_oserror(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise OSError("no systemd")
+        mp.setattr(units, "_run", boom)
+        assert units.list_runner_units() == []
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_disable_returns_false_on_timeout(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise subprocess.TimeoutExpired(cmd="systemctl", timeout=30)
+        mp.setattr(units, "_run", boom)
+        assert units.disable("x.service") is False
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 def test_disable_calls_systemctl_disable(monkeypatch=None):
     mp = _mp(monkeypatch)
     try:

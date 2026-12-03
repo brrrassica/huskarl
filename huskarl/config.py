@@ -55,7 +55,7 @@ class Config:
     poll_interval: int = 20
     idle_per_scope: int = 1
     warm_per_active_scope: int = 3
-    global_max_busy: int = 8
+    global_max_busy: int = 12
     mem_guard_mib: int = 4096
     drain_grace_seconds: int = 120
     start_settle_seconds: int = 20
@@ -203,7 +203,7 @@ def load(path: str | None = None) -> Config:
         poll_interval=_int(raw, "poll_interval", 20, 1),
         idle_per_scope=_int(raw, "idle_per_scope", 1, 0),
         warm_per_active_scope=_int(raw, "warm_per_active_scope", 3, 1),
-        global_max_busy=_int(raw, "global_max_busy", 8, 1),
+        global_max_busy=_int(raw, "global_max_busy", 12, 1),
         mem_guard_mib=_int(raw, "mem_guard_mib", 4096, 0),
         drain_grace_seconds=_int(raw, "drain_grace_seconds", 120, 0),
         start_settle_seconds=_int(raw, "start_settle_seconds", 20, 0),
