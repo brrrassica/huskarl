@@ -189,8 +189,15 @@ def plan(config: Config, views: list[ScopeView], now: float,
         running = list(view.running_units)
 
         if want > len(running):
+            # A unit started but not yet ready is invisible to `running` and
+            # would be re-started every tick during the settle window, each
+            # time blocking apply in wait_ready. Mirror the guard applied to
+            # stop candidates: skip units we recently started and units still
+            # activating — they are already on their way up.
             spare = [u for u in sorted(scope.runner_units, key=instance_no)
-                     if u not in running]
+                     if u not in running
+                     and u not in view.recent_starts
+                     and view.states.get(u, ("unknown", "unknown"))[0] != "activating"]
             for unit in spare[: want - len(running)]:
                 result.actions.append(Action("start", unit, name))
         elif want < len(running):

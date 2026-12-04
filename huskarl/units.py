@@ -91,6 +91,10 @@ class MainPIDUnknown(RuntimeError):
     """A MainPID probe failed; the caller must not assume the unit is idle."""
 
 
+class TreeUnknown(RuntimeError):
+    """A /proc tree probe failed; the caller must not assume the unit is idle."""
+
+
 def main_pid(unit: str) -> int:
     """Return the unit MainPID, or 0 when systemd reports no main process.
 
@@ -113,44 +117,61 @@ def main_pid(unit: str) -> int:
         raise MainPIDUnknown(f"{unit}: MainPID probe returned {raw!r}") from exc
 
 
-def _children(pid: int) -> list[int]:
+def _children(pid: int) -> list[int] | None:
+    """Child PIDs of `pid`, or None when the traversal failed.
+
+    None means the tree is INDETERMINATE, not empty: a transient /proc read
+    error must never be reported as "no children", because a missed
+    Runner.Worker lets the planner kill a live job. A failed read of one
+    thread's children file is also uncertain — the thread may have exited and
+    reparented its children before we could read them.
+    """
     kids: list[int] = []
     try:
         tids = __import__("os").listdir(f"/proc/{pid}/task")
     except OSError:
-        return kids
+        return None
     for tid in tids:
         try:
             with open(f"/proc/{pid}/task/{tid}/children", encoding="utf-8") as fh:
                 for tok in fh.read().split():
                     kids.append(int(tok))
-        except (OSError, ValueError):
+        except ValueError:
             continue
+        except OSError:
+            return None
     return kids
 
 
-def _comm(pid: int) -> str:
+def _comm(pid: int) -> str | None:
+    """Process name, or None when the read failed (indeterminate)."""
     try:
         with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
             return fh.read().strip()
     except OSError:
-        return ""
+        return None
 
 
-def _descendants(root: int, max_depth: int = 8) -> list[int]:
-    """All descendants of `root`, breadth-first, depth-capped.
+def _descendants(root: int, max_depth: int = 8) -> list[int] | None:
+    """All descendants of `root`, breadth-first, depth-capped, or None.
 
     The depth cap only guards against a pathological /proc cycle; it is not a
-    statement about the real tree shape.
+    statement about the real tree shape. None (any failed traversal) must be
+    propagated, never flattened to a partial list.
     """
     seen: list[int] = []
     frontier = _children(root)
+    if frontier is None:
+        return None
     depth = 0
     while frontier and depth < max_depth:
         seen.extend(frontier)
         nxt: list[int] = []
         for pid in frontier:
-            nxt.extend(_children(pid))
+            kids = _children(pid)
+            if kids is None:
+                return None
+            nxt.extend(kids)
         frontier = nxt
         depth += 1
     return seen
@@ -158,6 +179,9 @@ def _descendants(root: int, max_depth: int = 8) -> list[int]:
 
 def worker_pids(main_pid_value: int) -> tuple[int, ...]:
     """Runner.Worker PIDs anywhere under a unit's MainPID (empty when idle).
+
+    Raises TreeUnknown when the /proc traversal fails, so callers can fail
+    closed instead of mistaking an indeterminate result for "idle".
 
     Do NOT assume a fixed depth. Observed shapes on this fleet:
         runsvc.sh -> RunnerService.js -> Runner.Listener -> Runner.Worker
@@ -168,14 +192,23 @@ def worker_pids(main_pid_value: int) -> tuple[int, ...]:
     """
     if main_pid_value <= 0:
         return ()
-    return tuple(pid for pid in _descendants(main_pid_value)
-                 if "Runner.Worker" in _comm(pid))
+    tree = _descendants(main_pid_value)
+    if tree is None:
+        raise TreeUnknown(f"/proc/{main_pid_value} tree probe failed")
+    pids = []
+    for pid in tree:
+        comm = _comm(pid)
+        if comm is None:
+            raise TreeUnknown(f"/proc/{pid}/comm read failed")
+        if "Runner.Worker" in comm:
+            pids.append(pid)
+    return tuple(pids)
 
 
 def is_busy(unit: str) -> bool:
     try:
         return bool(worker_pids(main_pid(unit)))
-    except MainPIDUnknown as exc:
+    except (MainPIDUnknown, TreeUnknown) as exc:
         log.warn(f"{exc}; treating as busy to avoid stopping a live job")
         return True
 

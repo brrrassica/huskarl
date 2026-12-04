@@ -194,6 +194,87 @@ def test_disable_calls_systemctl_disable(monkeypatch=None):
             mp.undo()
 
 
+def test_children_returns_none_on_listdir_error(monkeypatch=None):
+    """A failed /proc traversal must be indeterminate, not empty."""
+    mp = _mp(monkeypatch)
+    try:
+        def boom(path):
+            raise OSError("proc gone")
+        mp.setattr(os, "listdir", boom)
+        assert units._children(4242) is None
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_children_returns_none_when_task_children_read_fails(monkeypatch=None):
+    """A tid read failure may hide reparented children: indeterminate.
+
+    `pid` does not exist on the test host, so after faking listdir the
+    children-file open fails with FileNotFoundError (an OSError).
+    """
+    mp = _mp(monkeypatch)
+    try:
+        mp.setattr(os, "listdir", lambda path: ["5"])
+        assert units._children(1 << 28) is None
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_worker_pids_raises_when_tree_unknown(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        mp.setattr(units, "_children", lambda pid: None)
+        try:
+            units.worker_pids(4242)
+            raise AssertionError("should have raised")
+        except units.TreeUnknown:
+            pass
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_worker_pids_raises_when_comm_read_fails(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        mp.setattr(units, "_children", lambda pid: [7] if pid == 4242 else [])
+        mp.setattr(units, "_comm", lambda pid: None)
+        try:
+            units.worker_pids(4242)
+            raise AssertionError("should have raised")
+        except units.TreeUnknown:
+            pass
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_is_busy_fails_closed_when_proc_tree_unknown(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        mp.setattr(units, "main_pid", lambda unit: 4242)
+        mp.setattr(units, "_children", lambda pid: None)
+        assert units.is_busy("x.service") is True
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_is_busy_false_when_tree_walks_clean_with_no_workers(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        mp.setattr(units, "main_pid", lambda unit: 4242)
+        mp.setattr(units, "_children",
+                   lambda pid: [7] if pid == 4242 else [])
+        mp.setattr(units, "_comm", lambda pid: "Runner.Listener")
+        assert units.is_busy("x.service") is False
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
