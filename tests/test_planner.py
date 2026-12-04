@@ -211,6 +211,31 @@ def test_observed_running_not_assumed_contiguous():
     assert s.runner_units[1] not in started, "already-running unit must not restart"
 
 
+def test_recently_started_runner_is_not_restarted():
+    """A unit started but not yet ready must not be re-started next tick."""
+    s = mk_scope("openrator", 3)
+    fresh = frozenset({s.runner_units[1]})
+    v = ScopeView(scope=s, states={u: READY if i == 0 else DOWN
+                                   for i, u in enumerate(s.runner_units)},
+                  queued=2, recent_starts=fresh)
+    p = plan(cfg(warm_per_active_scope=3), [v], now=1000.0, mem_available_mib=20000)
+    started = [a.unit for a in p.starts]
+    assert s.runner_units[1] not in started, "recently started unit must not be re-started"
+    assert s.runner_units[2] in started, "the settled spare must still be started"
+
+
+def test_activating_runner_is_not_restarted():
+    """A unit stuck in activating is already on its way up; do not re-start."""
+    s = mk_scope("openrator", 3)
+    states = {s.runner_units[0]: READY, s.runner_units[1]: ("activating", "start"),
+              s.runner_units[2]: DOWN}
+    v = ScopeView(scope=s, states=states, queued=2)
+    p = plan(cfg(warm_per_active_scope=3), [v], now=1000.0, mem_available_mib=20000)
+    started = [a.unit for a in p.starts]
+    assert s.runner_units[1] not in started, "activating unit must not be re-started"
+    assert s.runner_units[2] in started
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
