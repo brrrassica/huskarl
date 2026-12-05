@@ -103,6 +103,9 @@ def load(path: str | None = None) -> Config:
                 "no config found; looked in: " + ", ".join(DEFAULT_CONFIG_PATHS)
             )
 
+    # Expand ~ like the default paths above so `--config ~/huskarl.toml`
+    # works the same regardless of shell expansion.
+    path = os.path.expanduser(path)
     try:
         with open(path, "rb") as fh:
             doc = tomllib.load(fh)
@@ -145,6 +148,13 @@ def load(path: str | None = None) -> Config:
             raise ConfigError(f"scope {name}: kind must be one of {VALID_KINDS}")
         if kind == "repo" and "repo" not in entry:
             raise ConfigError(f"scope {name}: repo scopes require 'repo'")
+        if kind == "org" and "repo" in entry:
+            # An org scope with 'repo' would silently narrow the watched set
+            # to that single repo via the default below, defeating the
+            # org-scope intent — reject it so the watch list stays explicit.
+            raise ConfigError(
+                f"scope {name}: org scopes must not set 'repo'; use watch_repos"
+            )
         repo = _repo_ok(entry["repo"], f"scope {name} repo") if "repo" in entry else ""
 
         units_raw = entry["runner_units"]
