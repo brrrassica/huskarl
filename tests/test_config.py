@@ -159,6 +159,83 @@ runner_units = ["r1.service"]
         assert "reserved" in str(exc).lower()
 
 
+def test_org_scope_with_repo_rejected():
+    path = _write_config(
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "org"
+repo = "owner/name"
+runner_units = ["r1.service"]
+"""
+    )
+    try:
+        load(path)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        msg = str(exc)
+        assert "org" in msg and "repo" in msg and "watch_repos" in msg
+
+
+def test_org_scope_with_repo_and_watch_repos_still_rejected():
+    # Even an explicit watch_repos must not pair with 'repo' on an org
+    # scope: the key itself is rejected so the watch set stays unambiguous.
+    path = _write_config(
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "org"
+repo = "owner/name"
+runner_units = ["r1.service"]
+watch_repos = ["owner/other"]
+"""
+    )
+    try:
+        load(path)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        assert "must not set 'repo'" in str(exc)
+
+
+def test_org_scope_with_watch_repos_accepted():
+    cfg = _load_toml(
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "org"
+runner_units = ["r1.service"]
+watch_repos = ["owner/a", "owner/b"]
+"""
+    )
+    assert cfg.scopes[0].repo == ""
+    assert cfg.scopes[0].watch_repos == ("owner/a", "owner/b")
+
+
+def test_explicit_config_path_expands_tilde():
+    home = tempfile.mkdtemp()
+    old_home = os.environ["HOME"]
+    os.environ["HOME"] = home
+    try:
+        with open(os.path.join(home, "huskarl.toml"), "w", encoding="utf-8") as fh:
+            fh.write(
+                """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["r1.service"]
+"""
+            )
+        cfg = load("~/huskarl.toml")
+    finally:
+        os.environ["HOME"] = old_home
+    assert cfg.scopes[0].repo == "owner/name"
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
