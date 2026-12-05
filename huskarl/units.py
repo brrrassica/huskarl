@@ -155,9 +155,9 @@ def _comm(pid: int) -> str | None:
 def _descendants(root: int, max_depth: int = 8) -> list[int] | None:
     """All descendants of `root`, breadth-first, depth-capped, or None.
 
-    The depth cap only guards against a pathological /proc cycle; it is not a
-    statement about the real tree shape. None (any failed traversal) must be
-    propagated, never flattened to a partial list.
+    The depth cap guards against a pathological /proc cycle. If traversal hits
+    the cap with unexplored nodes, the tree is indeterminate and None is
+    returned so callers fail closed instead of missing a deep Runner.Worker.
     """
     seen: list[int] = []
     frontier = _children(root)
@@ -174,6 +174,8 @@ def _descendants(root: int, max_depth: int = 8) -> list[int] | None:
             nxt.extend(kids)
         frontier = nxt
         depth += 1
+    if frontier:
+        return None
     return seen
 
 
@@ -239,14 +241,18 @@ def stop(unit: str, timeout: float = 120.0) -> bool:
     return True
 
 
-def wait_ready(unit: str, timeout: float) -> bool:
+def wait_ready(unit: str, timeout: float, cancelled=None) -> bool:
     """Wait until the unit is active and its listener process is up."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
+        if cancelled is not None and cancelled():
+            return False
         state = unit_states([unit]).get(unit, ("unknown", "unknown"))
         if is_ready(state):
             return True
         time.sleep(0.5)
+    if cancelled is not None and cancelled():
+        return False
     return is_ready(unit_states([unit]).get(unit, ("unknown", "unknown")))
 
 

@@ -275,6 +275,38 @@ def test_is_busy_false_when_tree_walks_clean_with_no_workers(monkeypatch=None):
             mp.undo()
 
 
+def test_descendants_returns_none_when_depth_cap_truncates(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        # Build a chain deeper than max_depth=2: 1 -> [2], 2 -> [3], 3 -> [4]
+        tree = {1: [2], 2: [3], 3: [4], 4: []}
+        mp.setattr(units, "_children", lambda pid: list(tree.get(pid, [])))
+        assert units._descendants(1, max_depth=2) is None
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_wait_ready_returns_false_when_cancelled(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        calls = []
+        def fake_unit_states(us):
+            calls.append(1)
+            return {us[0]: ("activating", "start")}
+        mp.setattr(units, "unit_states", fake_unit_states)
+        mp.setattr(units.time, "sleep", lambda s: None)
+        # cancel immediately on second check
+        flags = {"n": 0}
+        def cancelled():
+            flags["n"] += 1
+            return flags["n"] > 1
+        assert units.wait_ready("x.service", timeout=10, cancelled=cancelled) is False
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

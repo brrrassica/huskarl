@@ -163,6 +163,9 @@ class Daemon:
     def _apply(self, plan: planner.Plan) -> None:
         # Stops first: frees memory and slots before starts need them.
         for action in plan.stops:
+            if self._stop:
+                log.info("stop requested; aborting remaining apply actions")
+                return
             if units.is_busy(action.unit):
                 log.info(f"skip stop {action.unit}: became busy before apply")
                 continue
@@ -172,10 +175,17 @@ class Daemon:
                 log.error(f"failed to stop {action.unit}")
 
         for action in plan.starts:
+            if self._stop:
+                log.info("stop requested; aborting remaining start actions")
+                return
             if not units.start(action.unit):
                 continue
             self.state.mark_started(action.unit)
-            if not units.wait_ready(action.unit, self.cfg.start_timeout_seconds):
+            if not units.wait_ready(action.unit, self.cfg.start_timeout_seconds,
+                                    cancelled=lambda: self._stop):
+                if self._stop:
+                    log.info(f"{action.unit} readiness wait interrupted by stop request")
+                    return
                 log.warn(f"{action.unit} did not report ready in "
                          f"{self.cfg.start_timeout_seconds}s")
 
