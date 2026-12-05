@@ -37,6 +37,13 @@ def test_parse_falls_back_to_top_level_oauth_token():
     assert token.parse_gh_hosts(p) == "top"
 
 
+def test_parse_strips_quotes_from_user_keys():
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "hosts.yml")
+    _write(p, """github.com:\n  user: alice\n  users:\n    \"alice\":\n      oauth_token: alice_tok\n""")
+    assert token.parse_gh_hosts(p) == "alice_tok"
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

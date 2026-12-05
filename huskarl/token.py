@@ -75,7 +75,7 @@ def parse_gh_hosts(path: str = GH_HOSTS, account: str | None = None) -> str:
 
         if in_users:
             if line.endswith(":") and not line.startswith("oauth_token"):
-                current_user = line[:-1]
+                current_user = line[:-1].strip().strip("'\"")
                 continue
             if line.startswith("oauth_token:") and current_user:
                 user_tokens[current_user] = line.split(":", 1)[1].strip().strip("'\"")
