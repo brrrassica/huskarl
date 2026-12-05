@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+from urllib.parse import urlparse
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -223,6 +224,10 @@ def load(path: str | None = None) -> Config:
         api_base=str(raw.get("api_base", "https://api.github.com")).rstrip("/"),
         scopes=tuple(scopes),
     )
+
+    parsed_api = urlparse(cfg.api_base)
+    if not cfg.api_base or parsed_api.scheme not in ("http", "https") or not parsed_api.netloc:
+        raise ConfigError("api_base must be an absolute http(s) URL")
 
     if cfg.log_level not in VALID_LOG_LEVELS:
         raise ConfigError(f"log_level must be one of {VALID_LOG_LEVELS}")

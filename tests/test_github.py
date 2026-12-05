@@ -197,6 +197,26 @@ def test_malformed_total_count_uses_negative_cache(monkeypatch=None):
                 mp.undo()
 
 
+def test_retry_after_zero_clamps_to_60():
+    from huskarl.github import _retry_after_seconds
+    assert _retry_after_seconds("0") == 60
+    assert _retry_after_seconds("-5") == 60
+
+
+def test_bad_api_base_raises_github_error(monkeypatch=None):
+    import urllib.request
+    mp = _mp(monkeypatch)
+    try:
+        # empty base produces "unknown url type" ValueError from Request
+        p = Poller("tok", api_base="", cache_ttl=0)
+        q, r, err = p.snapshot(mk_scope())
+        assert (q, r) == (0, 0)
+        assert err
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

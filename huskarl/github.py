@@ -42,9 +42,11 @@ def _retry_after_seconds(value: str | None) -> int:
     if not value:
         return 60
     try:
-        return int(value.strip())
+        n = int(value.strip())
     except ValueError:
         pass
+    else:
+        return n if n > 0 else 60
     try:
         dt = parsedate_to_datetime(value)
     except (TypeError, ValueError, IndexError):
@@ -91,13 +93,13 @@ class Poller:
         url = f"{self._base}/{path}"
         if params:
             url += "?" + urllib.parse.urlencode(params)
-        req = urllib.request.Request(url, headers={
-            "Authorization": f"Bearer {self._token}",
-            "Accept": "application/vnd.github+json",
-            "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "huskarl/1.0",
-        })
         try:
+            req = urllib.request.Request(url, headers={
+                "Authorization": f"Bearer {self._token}",
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "huskarl/1.0",
+            })
             with urllib.request.urlopen(req, timeout=self._timeout) as resp:
                 self._capture_rate_headers(resp.headers)
                 return json.loads(resp.read().decode("utf-8"))
@@ -137,6 +139,8 @@ class Poller:
             raise GitHubError(f"bad response for {path}: {exc}") from None
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise GitHubError(f"bad response for {path}") from None
+        except ValueError as exc:
+            raise GitHubError(f"bad request for {path}: {exc}") from None
         except OSError as exc:
             raise GitHubError(f"network error for {path}: {exc}") from None
 

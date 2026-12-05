@@ -236,6 +236,25 @@ runner_units = ["r1.service"]
     assert cfg.scopes[0].repo == "owner/name"
 
 
+def test_api_base_must_be_absolute_http_url():
+    for bad in ["", "ftp://example.com", "github.com/api", "/rate_limit"]:
+        try:
+            _load_toml(
+                f"""
+[huskarl]
+api_base = "{bad}"
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["r1.service"]
+"""
+            )
+            assert False, f"expected ConfigError for {bad!r}"
+        except ConfigError as exc:
+            assert "api_base" in str(exc)
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
