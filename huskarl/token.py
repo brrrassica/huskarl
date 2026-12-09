@@ -25,7 +25,9 @@ def _read_file_token(path: str) -> str:
     try:
         with open(path, encoding="utf-8") as fh:
             return fh.read().strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # Malformed bytes behave exactly like an absent file so resolution
+        # falls through to the next source instead of crashing the caller.
         return ""
 
 
@@ -38,7 +40,7 @@ def parse_gh_hosts(path: str = GH_HOSTS, account: str | None = None) -> str:
     try:
         with open(path, encoding="utf-8") as fh:
             lines = fh.read().splitlines()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return ""
 
     in_github = False

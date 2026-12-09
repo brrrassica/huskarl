@@ -49,7 +49,10 @@ class State:
                         self.data[k] = self._sanitize_epochs(v)
         except FileNotFoundError:
             self.data = {}
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            # UnicodeDecodeError is a ValueError, not an OSError, so a
+            # non-UTF-8 (hand-edited or corrupted) state file must be caught
+            # explicitly or it escapes load() and kills the daemon at startup.
             log.warn(f"state unreadable ({exc}); starting fresh")
             self.data = {}
 

@@ -158,6 +158,17 @@ def test_save_fsyncs_file_and_directory(monkeypatch=None):
             mp.undo()
 
 
+def test_load_invalid_utf8_state_starts_fresh():
+    import tempfile
+    d = tempfile.mkdtemp()
+    path = os.path.join(d, "state.json")
+    with open(path, "wb") as fh:
+        fh.write(b"\xff\xfe\x00not-utf8")
+    st = State(path)
+    st.load()
+    assert st.data == {}
+
+
 if __name__ == "__main__":
     import tempfile, shutil
     failed = 0
