@@ -307,6 +307,26 @@ def test_wait_ready_returns_false_when_cancelled(monkeypatch=None):
             mp.undo()
 
 
+def test_comm_returns_none_on_invalid_utf8(monkeypatch=None):
+    # comm is an arbitrary kernel string; a non-UTF-8 comm must be treated
+    # as indeterminate (None) rather than raising UnicodeDecodeError.
+    mp = _mp(monkeypatch)
+    try:
+        real_open = open
+
+        def fake_open(path, *args, **kwargs):
+            if str(path).endswith("/comm"):
+                raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            return real_open(path, *args, **kwargs)
+
+        import builtins
+        mp.setattr(builtins, "open", fake_open)
+        assert units._comm(4242) is None
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

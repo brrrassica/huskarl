@@ -110,8 +110,11 @@ def load(path: str | None = None) -> Config:
     try:
         with open(path, "rb") as fh:
             doc = tomllib.load(fh)
-    except FileNotFoundError as exc:
-        raise ConfigError(f"config not found: {path}") from exc
+    except OSError as exc:
+        # Subsumes FileNotFoundError plus every other open failure
+        # (permissions, a directory, a broken symlink) so the documented
+        # clean ConfigError path is always taken.
+        raise ConfigError(f"cannot read config {path}: {exc}") from exc
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: invalid TOML: {exc}") from exc
 

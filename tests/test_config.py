@@ -255,6 +255,28 @@ runner_units = ["r1.service"]
             assert "api_base" in str(exc)
 
 
+def test_unreadable_config_raises_config_error():
+    # A directory passed as --config: open() fails with IsADirectoryError,
+    # which must surface as ConfigError, not a raw OSError traceback.
+    import tempfile
+    d = tempfile.mkdtemp()
+    try:
+        load(d)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        assert "cannot read config" in str(exc)
+
+
+def test_missing_config_raises_config_error():
+    import tempfile
+    p = os.path.join(tempfile.mkdtemp(), "absent.toml")
+    try:
+        load(p)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        assert "cannot read config" in str(exc)
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

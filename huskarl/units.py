@@ -148,7 +148,10 @@ def _comm(pid: int) -> str | None:
     try:
         with open(f"/proc/{pid}/comm", encoding="utf-8") as fh:
             return fh.read().strip()
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        # comm is an arbitrary kernel string (settable via prctl) and may hold
+        # non-UTF-8 bytes; a decode failure is indeterminate just like a read
+        # failure so the caller still fails closed.
         return None
 
 
