@@ -85,13 +85,18 @@ class Plan:
 
 
 def instance_no(unit: str) -> int:
-    """Replica number from the runner name suffix; 1 when there is none."""
+    """Replica number from the runner name suffix; 0 when there is none.
+
+    The suffix-less primary ranks below every ``-N`` replica so drain order
+    (descending) stops replicas first and scale-up order (ascending) warms
+    the primary first — see README "Drains stop highest replica numbers first".
+    """
     stem = unit[: -len(".service")] if unit.endswith(".service") else unit
     tail = stem.rsplit(".", 1)[-1]
     parts = tail.rsplit("-", 1)
     if len(parts) == 2 and parts[1].isdigit():
         return int(parts[1])
-    return 1
+    return 0
 
 
 def floor_for(config: Config, scope: Scope) -> int:
@@ -194,7 +199,9 @@ def plan(config: Config, views: list[ScopeView], now: float,
             # time blocking apply in wait_ready. Mirror the guard applied to
             # stop candidates: skip units we recently started and units still
             # activating — they are already on their way up.
-            spare = [u for u in sorted(scope.runner_units, key=instance_no)
+            # Lowest replica first (primary sorts below every -N replica via
+            # instance_no), unit name as tie-break for full determinism.
+            spare = [u for u in sorted(scope.runner_units, key=lambda u: (instance_no(u), u))
                      if u not in running
                      and u not in view.recent_starts
                      and view.states.get(u, ("unknown", "unknown"))[0] != "activating"]
