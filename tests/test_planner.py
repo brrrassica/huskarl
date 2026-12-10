@@ -55,6 +55,27 @@ def test_active_scope_scales_to_warm_target():
     assert [a.unit for a in p.starts] == list(s.runner_units[1:])
 
 
+def test_scale_up_starts_primary_before_replica1():
+    """Regression: scale-up must have a deterministic primary-first order.
+
+    instance_no() returned 1 for both the primary and the -1 replica, so the
+    stable spare-selection sort left start order to config list position: with
+    the replica listed first, the -1 warmed up while the primary stayed cold.
+    """
+    # Replica listed before the primary, mirroring the reported config order.
+    s = Scope(name="cold", repo="acabtech/cold", kind="repo",
+              runner_units=("actions.runner.cold.opencode-sam-cold-1.service",
+                            "actions.runner.cold.opencode-sam-cold.service"),
+              watch_repos=("acabtech/cold",))
+    v = mk_view(s, up=0, queued=1)
+    p = plan(cfg(), [v], now=1000.0, mem_available_mib=20000)
+    assert p.want[s.name] == 2  # warm target capped at total inventory
+    assert [a.unit for a in p.starts] == [
+        s.runner_units[1],  # primary (no suffix) first
+        s.runner_units[0],  # then the -1 replica
+    ]
+
+
 def test_active_scope_respects_inventory():
     s = mk_scope("small", 1)
     p = plan(cfg(), [mk_view(s, up=1, queued=5)], now=1000.0, mem_available_mib=20000)
@@ -78,6 +99,24 @@ def test_drains_after_grace_to_floor():
     assert len(p.stops) == 2
     # Replicas stop first, primary survives.
     assert s.runner_units[0] not in [a.unit for a in p.stops]
+
+
+def test_drain_stops_replica1_before_primary():
+    """Regression: primary must not tie with the -1 replica in drain order.
+
+    instance_no() returned 1 for both the suffix-less primary and the -1
+    replica, so the descending drain sort fell back to the unit name and
+    ``.service`` > ``-1.service`` made the primary the first stop candidate.
+    """
+    s = Scope(name="tied", repo="acabtech/tied", kind="repo",
+              runner_units=("actions.runner.tied.opencode-sam-tied.service",
+                            "actions.runner.tied.opencode-sam-tied-1.service"),
+              watch_repos=("acabtech/tied",))
+    v = mk_view(s, up=2, quiet_since=800.0)
+    p = plan(cfg(drain_grace_seconds=120), [v], now=1000.0, mem_available_mib=20000)
+    assert p.want[s.name] == 1
+    assert [a.unit for a in p.stops] == [s.runner_units[1]], \
+        "the -1 replica must be drained, the primary must survive"
 
 
 def test_busy_runner_is_never_stopped():
