@@ -125,6 +125,40 @@ def test_apply_skips_stop_if_unit_becomes_busy(monkeypatch=None):
         if hasattr(mp, "undo"):
             mp.undo()
 
+def test_poll_error_reanchors_quiet_clock(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        scope = mk_scope()
+        cfg = mk_cfg(scope, drain_grace_seconds=120)
+        poller = FakePoller(queued=0, in_progress=0, err="timeout")
+        dm = daemon.Daemon(cfg, poller, dry_run=False)
+        _patch_common(mp, scope)
+        # All 3 units running, none busy (above idle floor of 1).
+        mp.setattr(units, "unit_states", lambda us: {u: ("active", "running") for u in us})
+        # Quiet period started long ago.
+        dm.state.data[scope.name] = {
+            "quiet_since_epoch": 1.0,
+            "quiet_since_mono": 10.0,
+            "boot_id": dm.state.boot_id,
+        }
+        clock = {"t": 200.0}
+        mp.setattr(daemon.time, "monotonic", lambda: clock["t"])
+        mp.setattr(daemon.time, "time", lambda: 1000000.0)
+
+        # Error tick: should re-anchor, not let grace age.
+        plan1 = dm.tick(apply=True)
+        assert plan1.stops == []
+        assert dm.state.data[scope.name]["quiet_since_mono"] == 200.0
+
+        # Recovery tick shortly after: grace must restart from re-anchor.
+        poller._err = ""
+        clock["t"] = 210.0
+        plan2 = dm.tick(apply=True)
+        assert plan2.stops == []  # only 10s quiet since recovery anchor, not 200s
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
 
 if __name__ == "__main__":
     failed = 0

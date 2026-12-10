@@ -96,7 +96,11 @@ class Daemon:
             if do_apply:
                 if has_work:
                     self.state.note_active(scope.name)
-                elif not err:
+                elif err:
+                    # Keep unknown-state hold, but don't let grace elapse while
+                    # the scope is unobservable (e.g. rate-limit backoff).
+                    self.state.pause_quiet(scope.name, now)
+                else:
                     self.state.note_quiet(scope.name, now)
 
             views.append(planner.ScopeView(

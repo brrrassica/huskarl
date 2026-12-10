@@ -105,10 +105,10 @@ class State:
             log.warn(f"cannot persist state: {exc}")
 
     # -- per-scope helpers -------------------------------------------------
-    # Quiet timestamps are stored as WALL CLOCK and converted to monotonic on
-    # read. Persisting a monotonic value looks fine until reboot, when the
-    # clock restarts near zero: "now - stale_quiet" then stays hugely negative
-    # and the drain grace period is never satisfied, so the fleet never drains.
+    # Quiet timestamps store both a wall-clock epoch (for inspection/fallback)
+    # and a monotonic anchor (for grace decisions on this boot). Persisting only
+    # monotonic breaks across reboot; computing monotonic from wall-clock age on
+    # read breaks on NTP/VM clock steps. Use the monotonic anchor when valid.
     def quiet_since(self, scope: str) -> float | None:
         """Monotonic timestamp for this boot, or None if the scope was active."""
         entry = self.data.get(scope)
@@ -119,6 +119,13 @@ class State:
             # only once we have observed quiet on THIS boot, so we do not act
             # on a stale timestamp.
             return None
+        mono = entry.get("quiet_since_mono")
+        if mono is not None:
+            try:
+                return float(mono)
+            except (TypeError, ValueError):
+                pass
+        # Legacy fallback: convert wall-clock age to monotonic.
         try:
             age = time.time() - float(entry["quiet_since_epoch"])
         except (TypeError, ValueError):
@@ -129,8 +136,20 @@ class State:
         entry = self.data.setdefault(scope, {})
         if entry.get("boot_id") != self.boot_id or "quiet_since_epoch" not in entry:
             entry["quiet_since_epoch"] = time.time()
+            entry["quiet_since_mono"] = mono_now
         entry["boot_id"] = self.boot_id
         entry["last_quiet_seen_epoch"] = time.time()
+
+    def pause_quiet(self, scope: str, mono_now: float) -> None:
+        """Re-anchor an in-progress quiet period so grace restarts after recovery."""
+        entry = self.data.get(scope)
+        if not entry or "quiet_since_epoch" not in entry:
+            return
+        if entry.get("boot_id") != self.boot_id:
+            return
+        entry["quiet_since_epoch"] = time.time()
+        entry["quiet_since_mono"] = mono_now
+        entry["boot_id"] = self.boot_id
 
     def note_active(self, scope: str) -> None:
         entry = self.data.setdefault(scope, {})

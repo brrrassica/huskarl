@@ -157,6 +157,44 @@ def test_save_fsyncs_file_and_directory(monkeypatch=None):
         if hasattr(mp, "undo"):
             mp.undo()
 
+def test_quiet_since_uses_monotonic_anchor_not_wall_clock():
+    st = State("/tmp/nonexistent-huskarl-state.json")
+    mono_now = 1000.0
+    st.note_quiet("s", mono_now)
+    # Simulate wall clock jumping forward 500s after quiet started.
+    entry = st.data["s"]
+    entry["quiet_since_epoch"] = time.time() - 500
+    assert st.quiet_since("s") == mono_now
+
+
+def test_quiet_since_legacy_wall_clock_fallback():
+    st = State("/tmp/nonexistent-huskarl-state.json")
+    # Legacy state: epoch recorded but no monotonic anchor.
+    st.data["s"] = {
+        "quiet_since_epoch": time.time() - 30,
+        "boot_id": st.boot_id,
+    }
+    qs = st.quiet_since("s")
+    assert qs is not None
+    # Should be roughly 30s ago in monotonic terms.
+    assert 20 <= (time.monotonic() - qs) <= 40
+
+
+def test_pause_quiet_reanchors_existing_quiet_period():
+    st = State("/tmp/nonexistent-huskarl-state.json")
+    st.note_quiet("s", 100.0)
+    st.pause_quiet("s", 250.0)
+    assert st.quiet_since("s") == 250.0
+    # wall epoch also refreshed
+    assert time.time() - float(st.data["s"]["quiet_since_epoch"]) < 5
+
+
+def test_pause_quiet_noop_when_not_quiet():
+    st = State("/tmp/nonexistent-huskarl-state.json")
+    st.pause_quiet("s", 250.0)
+    assert "s" not in st.data
+
+
 
 def test_load_invalid_utf8_state_starts_fresh():
     import tempfile
