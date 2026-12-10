@@ -129,6 +129,7 @@ def load(path: str | None = None) -> Config:
     scopes: list[Scope] = []
     seen_names: set[str] = set()
     seen_units: set[str] = set()
+    seen_watch_global: dict[str, str] = {}
 
     for idx, entry in enumerate(scopes_raw, start=1):
         if not isinstance(entry, dict):
@@ -171,8 +172,13 @@ def load(path: str | None = None) -> Config:
 
         units: list[str] = []
         for unit in units_raw:
-            if not isinstance(unit, str) or not unit.endswith(".service"):
-                raise ConfigError(f"scope {name}: bad unit {unit!r} (must end .service)")
+            if (not isinstance(unit, str)
+                    or not unit.startswith("actions.runner.")
+                    or not unit.endswith(".service")):
+                raise ConfigError(
+                    f"scope {name}: bad unit {unit!r} "
+                    "(must match actions.runner.*.service)"
+                )
             if unit in seen_units:
                 raise ConfigError(f"unit {unit} assigned to more than one scope")
             seen_units.add(unit)
@@ -185,23 +191,32 @@ def load(path: str | None = None) -> Config:
                     f"scope {name}: org scopes have no 'repo', so 'watch_repos' "
                     "is required (an empty default would poll repos//actions/runs)"
                 )
-            watch = (repo,)
+            watch_list = [repo]
         else:
             if not isinstance(watch_raw, list) or not watch_raw:
                 raise ConfigError(f"scope {name}: watch_repos must be a non-empty list")
-            # Duplicates would silently double the per-poll request count
-            # against the same API budget as a duplicated unit or scope name.
-            seen_watch: set[str] = set()
-            watch: list[str] = []
-            for watched in watch_raw:
-                watched = _repo_ok(watched, f"scope {name} watch_repos")
-                if watched in seen_watch:
-                    raise ConfigError(
-                        f"scope {name}: duplicate watch_repos entry: {watched}"
-                    )
-                seen_watch.add(watched)
-                watch.append(watched)
-            watch = tuple(watch)
+            watch_list = watch_raw
+
+        # Duplicates would silently double the per-poll request count and
+        # double-count demand. Check both within a scope and across scopes.
+        seen_watch: set[str] = set()
+        watch: list[str] = []
+        for watched in watch_list:
+            watched = _repo_ok(watched, f"scope {name} watch_repos")
+            if watched in seen_watch:
+                raise ConfigError(
+                    f"scope {name}: duplicate watch_repos entry: {watched}"
+                )
+            owner = seen_watch_global.get(watched)
+            if owner is not None:
+                raise ConfigError(
+                    f"scope {name}: watch_repos entry {watched!r} is already watched "
+                    f"by scope {owner!r} (overlapping watch doubles poll cost and demand)"
+                )
+            seen_watch.add(watched)
+            seen_watch_global[watched] = name
+            watch.append(watched)
+        watch = tuple(watch)
 
         scopes.append(
             Scope(

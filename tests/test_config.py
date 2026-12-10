@@ -31,7 +31,7 @@ def test_repo_empty_name_segment_raises():
 name = "s1"
 kind = "repo"
 repo = "owner/"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 """,
         """
 [huskarl]
@@ -39,7 +39,7 @@ runner_units = ["r1.service"]
 name = "s1"
 kind = "repo"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 watch_repos = ["owner/"]
 """,
     ):
@@ -61,7 +61,7 @@ def test_repo_whitespace_only_segment_raises():
 name = "s1"
 kind = "repo"
 repo = "{bad}"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 """
         )
         try:
@@ -80,7 +80,7 @@ def test_valid_owner_name_accepted():
 name = "s1"
 kind = "repo"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 """
     )
     assert len(cfg.scopes) == 1
@@ -96,7 +96,7 @@ def test_repo_whitespace_padded_value_normalized():
 name = "s1"
 kind = "repo"
 repo = " owner/name "
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 watch_repos = ["owner/other "]
 """
     )
@@ -112,7 +112,7 @@ def test_watch_repos_duplicate_raises():
 name = "s1"
 kind = "repo"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 watch_repos = ["owner/name", "owner/other", "owner/name"]
 """
     )
@@ -131,7 +131,7 @@ def test_scope_named_units_reserved_raises():
 name = "_units"
 kind = "repo"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 """
     )
     try:
@@ -149,7 +149,7 @@ def test_scope_named_underscore_prefix_reserved_raises():
 name = "_foo"
 kind = "repo"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 """
     )
     try:
@@ -167,7 +167,7 @@ def test_org_scope_with_repo_rejected():
 name = "s1"
 kind = "org"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 """
     )
     try:
@@ -188,7 +188,7 @@ def test_org_scope_with_repo_and_watch_repos_still_rejected():
 name = "s1"
 kind = "org"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 watch_repos = ["owner/other"]
 """
     )
@@ -206,7 +206,7 @@ def test_org_scope_with_watch_repos_accepted():
 [[scope]]
 name = "s1"
 kind = "org"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 watch_repos = ["owner/a", "owner/b"]
 """
     )
@@ -227,7 +227,7 @@ def test_explicit_config_path_expands_tilde():
 name = "s1"
 kind = "repo"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 """
             )
         cfg = load("~/huskarl.toml")
@@ -247,7 +247,7 @@ api_base = "{bad}"
 name = "s1"
 kind = "repo"
 repo = "owner/name"
-runner_units = ["r1.service"]
+runner_units = ["actions.runner.o.r1.service"]
 """
             )
             assert False, f"expected ConfigError for {bad!r}"
@@ -275,6 +275,73 @@ def test_missing_config_raises_config_error():
         assert False, "expected ConfigError"
     except ConfigError as exc:
         assert "cannot read config" in str(exc)
+
+def test_runner_unit_must_match_actions_runner_prefix():
+    for bad in ["r1.service", "nginx.service", "actions.runner.o.r1"]:
+        try:
+            _load_toml(
+                f"""
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["{bad}"]
+"""
+            )
+            assert False, f"expected ConfigError for {bad!r}"
+        except ConfigError as exc:
+            assert "actions.runner" in str(exc)
+
+
+def test_watch_repos_overlap_across_scopes_rejected():
+    path = _write_config(
+        """
+[huskarl]
+[[scope]]
+name = "a"
+kind = "repo"
+repo = "owner/one"
+runner_units = ["actions.runner.o.a.service"]
+
+[[scope]]
+name = "b"
+kind = "org"
+runner_units = ["actions.runner.o.b.service"]
+watch_repos = ["owner/two", "owner/one"]
+"""
+    )
+    try:
+        load(path)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        msg = str(exc)
+        assert "overlap" in msg.lower() or "already watched" in msg.lower()
+        assert "owner/one" in msg
+
+
+def test_default_watch_repo_overlap_across_scopes_rejected():
+    path = _write_config(
+        """
+[huskarl]
+[[scope]]
+name = "a"
+kind = "repo"
+repo = "owner/one"
+runner_units = ["actions.runner.o.a.service"]
+
+[[scope]]
+name = "b"
+kind = "repo"
+repo = "owner/one"
+runner_units = ["actions.runner.o.b.service"]
+"""
+    )
+    try:
+        load(path)
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        assert "already watched" in str(exc).lower()
 
 
 if __name__ == "__main__":
