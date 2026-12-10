@@ -20,4 +20,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
 
       - name: Run tests
-        run: python3 tests/test_planner.py
+        run: |
+          for f in tests/test_*.py; do
+            echo "== $f =="
+            python3 "$f"
+          done
