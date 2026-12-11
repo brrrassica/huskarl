@@ -35,6 +35,28 @@ state_file = "/var/lib/huskarl/state.json"
 api_base = "https://api.github.com"
 
 # ---------------------------------------------------------------------------
+# Embedded web UI (optional). The server runs inside the daemon on port 6767.
+# `huskarl run --web` enables it for one run; `enabled = true` here enables it
+# every run. It always requires the token in token_file (see `huskarl
+# web-token`). GitHub admin actions are delegated to the gh CLI, so no GitHub
+# token is stored here.
+# ---------------------------------------------------------------------------
+[web]
+enabled = false
+# Addresses to listen on. "tailscale" resolves to the Tailscale IPv4 address.
+# Add your LAN address to reach it from other machines on the network.
+bind = ["127.0.0.1"]
+port = 6767
+token_file = "/etc/huskarl/web-token"
+gh_host = "github.com"
+# gh_account = "your-github-login"     # named in the first-init wizard
+# gh_config_dir = "/root/.config/gh"   # gh identity the daemon should use
+runner_root = "/opt/actions-runner"
+runner_user = "github-runner"
+# runner_version = "2.x.y"
+audit_file = "/var/lib/huskarl/web-audit.jsonl"
+
+# ---------------------------------------------------------------------------
 # Scopes. `runner_units` is the fixed inventory huskarl may start/stop.
 # A runner unit is only ever started for the scope it belongs to; repo-scoped
 # runners cannot serve other repos, so scopes are never merged.

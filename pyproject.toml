@@ -39,6 +39,9 @@ Issues = "https://github.com/brrrassica/huskarl/issues"
 [tool.setuptools]
 include-package-data = true
 
+[tool.setuptools.package-data]
+huskarl = ["web/static/index.html", "web/static/assets/*"]
+
 [tool.setuptools.packages.find]
 include = ["huskarl*"]
 exclude = ["attic*", "tests*"]

@@ -50,6 +50,26 @@ class Scope:
         return self.repo or f"org:{self.name}"
 
 
+@dataclass(frozen=True)
+class Web:
+    """Embedded web UI settings (see plans/web-ui-plan.md).
+
+    The web server runs inside the daemon and is disabled by default. GitHub
+    admin operations are delegated to the `gh` CLI; no token is stored here.
+    """
+
+    enabled: bool = False
+    bind: tuple[str, ...] = ("127.0.0.1",)
+    port: int = 6767
+    token_file: str = "/etc/huskarl/web-token"
+    gh_host: str = "github.com"
+    gh_account: str = ""
+    gh_config_dir: str = ""
+    runner_root: str = "/opt/actions-runner"
+    runner_user: str = "github-runner"
+    runner_version: str = ""
+    audit_file: str = "/var/lib/huskarl/web-audit.jsonl"
+
 
 @dataclass(frozen=True)
 class Config:
@@ -65,6 +85,7 @@ class Config:
     state_file: str = "/var/lib/huskarl/state.json"
     api_base: str = "https://api.github.com"
     scopes: tuple[Scope, ...] = field(default_factory=tuple)
+    web: Web = field(default_factory=Web)
 
     def scope_by_name(self, name: str) -> Scope:
         for s in self.scopes:
@@ -90,6 +111,57 @@ def _repo_ok(value: Any, label: str) -> str:
     # Return the normalized value: a raw one would carry the surrounding
     # whitespace past validation into request URLs (repos/{repo}/actions/runs).
     return f"{owner}/{name}"
+
+
+def _web(top: Any, nested: Any) -> Web:
+    """Parse the optional [web] table (top-level or under [huskarl])."""
+    if top is not None and nested is not None:
+        raise ConfigError("define [web] or [huskarl.web], not both")
+    raw = top if top is not None else nested
+    if raw is None:
+        return Web()
+    if not isinstance(raw, dict):
+        raise ConfigError("[web] must be a table")
+
+    enabled = raw.get("enabled", False)
+    if not isinstance(enabled, bool):
+        raise ConfigError("web.enabled must be a boolean")
+
+    bind_raw = raw.get("bind", ["127.0.0.1"])
+    if (not isinstance(bind_raw, list) or not bind_raw
+            or not all(isinstance(b, str) and b.strip() for b in bind_raw)):
+        raise ConfigError("web.bind must be a non-empty list of addresses")
+
+    port = _int(raw, "port", 6767, 1)
+    if port > 65535:
+        raise ConfigError(f"web.port must be <= 65535, got {port}")
+
+    def text(key: str, default: str, *, allow_empty: bool = False) -> str:
+        val = raw.get(key, default)
+        if not isinstance(val, str) or (not allow_empty and not val.strip()):
+            raise ConfigError(f"web.{key} must be a non-empty string")
+        return val.strip()
+
+    def path(key: str, default: str) -> str:
+        return os.path.expanduser(text(key, default))
+
+    gh_config_dir = text("gh_config_dir", "", allow_empty=True)
+    if gh_config_dir:
+        gh_config_dir = os.path.expanduser(gh_config_dir)
+
+    return Web(
+        enabled=enabled,
+        bind=tuple(b.strip() for b in bind_raw),
+        port=port,
+        token_file=path("token_file", "/etc/huskarl/web-token"),
+        gh_host=text("gh_host", "github.com"),
+        gh_account=text("gh_account", "", allow_empty=True),
+        gh_config_dir=gh_config_dir,
+        runner_root=path("runner_root", "/opt/actions-runner"),
+        runner_user=text("runner_user", "github-runner"),
+        runner_version=text("runner_version", "", allow_empty=True),
+        audit_file=path("audit_file", "/var/lib/huskarl/web-audit.jsonl"),
+    )
 
 
 def load(path: str | None = None) -> Config:
@@ -241,6 +313,7 @@ def load(path: str | None = None) -> Config:
         state_file=str(raw.get("state_file", "/var/lib/huskarl/state.json")),
         api_base=str(raw.get("api_base", "https://api.github.com")).rstrip("/"),
         scopes=tuple(scopes),
+        web=_web(doc.get("web"), raw.get("web")),
     )
 
     parsed_api = urlparse(cfg.api_base)

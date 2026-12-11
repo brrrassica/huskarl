@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import signal
+import threading
 import time
 
 from . import log, mem, planner, units
@@ -12,17 +13,23 @@ from .state import State
 
 
 class Daemon:
-    def __init__(self, config: Config, poller: Poller, dry_run: bool = False) -> None:
+    def __init__(self, config: Config, poller: Poller, dry_run: bool = False,
+                 web: bool | None = None) -> None:
         self.cfg = config
         self.poller = poller
         self.dry_run = dry_run
         self.state = State(config.state_file)
         self._stop = False
         self._poll_warned: dict[str, str] = {}
+        self._web_enabled = config.web.enabled if web is None else web
+        self._web_server = None
+        self._snapshot_lock = threading.Lock()
+        self._last_tick: dict | None = None
 
         # Validate the config against reality once at startup. A typo here
         # would otherwise leave a scope permanently under-provisioned.
         installed = set(units.list_runner_units())
+        self._installed_units = installed
         missing: list[str] = []
         for scope in config.scopes:
             for unit in scope.runner_units:
@@ -42,27 +49,130 @@ class Daemon:
         signal.signal(signal.SIGTERM, self.request_stop)
         signal.signal(signal.SIGINT, self.request_stop)
         self.state.load()
+        self.start_web()
         log.info(
             f"huskarl starting — {len(self.cfg.scopes)} scopes, "
             f"{sum(s.total_runners for s in self.cfg.scopes)} runners, "
             f"poll={self.cfg.poll_interval}s dry_run={self.dry_run}"
         )
         failures = 0
-        while not self._stop:
-            try:
-                self.tick()
-                failures = 0
-            except Exception as exc:  # never die on a transient fault
-                failures += 1
-                backoff = min(300, 10 * failures)
-                log.error(f"tick failed ({exc}); retrying in {backoff}s")
-                self._sleep(backoff)
-                continue
-            self._sleep(self.cfg.poll_interval)
+        try:
+            while not self._stop:
+                try:
+                    self.tick()
+                    failures = 0
+                except Exception as exc:  # never die on a transient fault
+                    failures += 1
+                    backoff = min(300, 10 * failures)
+                    log.error(f"tick failed ({exc}); retrying in {backoff}s")
+                    self._sleep(backoff)
+                    continue
+                self._sleep(self.cfg.poll_interval)
+        finally:
+            self.stop_web()
         if not self.dry_run:
             self.state.save()
         log.info("huskarl stopped")
         return 0
+
+    # -- embedded web UI ----------------------------------------------------
+    def start_web(self) -> None:
+        if not self._web_enabled or self._web_server is not None:
+            return
+        from .web.server import WebServer
+
+        server = WebServer(self.cfg, snapshot=self.web_snapshot)
+        addrs = server.start()
+        self._web_server = server
+        if addrs:
+            log.info("web UI listening on " + ", ".join(
+                f"http://{addr}:{port}" for addr, port in addrs))
+
+    def stop_web(self) -> None:
+        server, self._web_server = self._web_server, None
+        if server is not None:
+            server.stop()
+            log.info("web UI stopped")
+
+    def web_snapshot(self) -> dict:
+        """Read-only view of the governor for the web API.
+
+        Everything under ``last_tick`` comes from the most recent reconcile
+        pass, so serving it costs no GitHub requests and cannot race the loop.
+        """
+        with self._snapshot_lock:
+            last_tick = self._last_tick
+        return {
+            "dry_run": self.dry_run,
+            "poll_interval": self.cfg.poll_interval,
+            "global_max_busy": self.cfg.global_max_busy,
+            "idle_per_scope": self.cfg.idle_per_scope,
+            "warm_per_active_scope": self.cfg.warm_per_active_scope,
+            "drain_grace_seconds": self.cfg.drain_grace_seconds,
+            "start_settle_seconds": self.cfg.start_settle_seconds,
+            "installed_units": sorted(self._installed_units),
+            "scopes": [
+                {
+                    "name": s.name,
+                    "kind": s.kind,
+                    "repo": s.repo,
+                    "runner_units": list(s.runner_units),
+                    "watch_repos": list(s.watch_repos),
+                }
+                for s in self.cfg.scopes
+            ],
+            "last_tick": last_tick,
+        }
+
+    def _record_tick(self, now: float, views: list[planner.ScopeView],
+                     plan: planner.Plan, mem_available: int) -> None:
+        remaining, limit = self.poller.budget()
+        snapshot = {
+            "at": time.time(),
+            "mono": now,
+            "mem_available_mib": mem_available,
+            "swap_free_pct": mem.swap_free_pct(),
+            "budget": {"remaining": remaining, "limit": limit},
+            "plan": {
+                "actions": [
+                    {"verb": a.verb, "unit": a.unit, "scope": a.scope}
+                    for a in plan.actions
+                ],
+                "want": dict(plan.want),
+                "notes": dict(plan.notes),
+            },
+            "scopes": [self._scope_snapshot(view, now) for view in views],
+        }
+        with self._snapshot_lock:
+            self._last_tick = snapshot
+
+    @staticmethod
+    def _scope_snapshot(view: planner.ScopeView, now: float) -> dict:
+        running = set(view.running_units)
+        quiet_for = (now - view.quiet_since) if view.quiet_since is not None else None
+        return {
+            "name": view.scope.name,
+            "kind": view.scope.kind,
+            "repo": view.scope.repo,
+            "label": view.scope.label,
+            "total_runners": view.scope.total_runners,
+            "running": len(running),
+            "busy": len(view.busy_units),
+            "queued": view.queued,
+            "in_progress": view.in_progress,
+            "poll_error": view.poll_error,
+            "quiet_for": quiet_for,
+            "recent_starts": sorted(view.recent_starts),
+            "units": [
+                {
+                    "unit": unit,
+                    "state": list(view.states.get(unit, ("unknown", "unknown"))),
+                    "running": unit in running,
+                    "busy": unit in view.busy_units,
+                }
+                for unit in view.scope.runner_units
+            ],
+        }
 
     def _sleep(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
@@ -114,9 +224,11 @@ class Daemon:
                 recent_starts=frozenset(u for u in scope.runner_units if u in settled),
             ))
 
-        plan = planner.plan(self.cfg, views, now, mem.available_mib())
+        mem_available = mem.available_mib()
+        plan = planner.plan(self.cfg, views, now, mem_available)
         self._log_plan(plan, views)
         self._check_budget()
+        self._record_tick(now, views, plan, mem_available)
 
         try:
             if do_apply and not plan.empty:

@@ -344,6 +344,135 @@ runner_units = ["actions.runner.o.b.service"]
         assert "already watched" in str(exc).lower()
 
 
+def test_web_defaults_when_absent():
+    cfg = _load_toml(
+        """
+[huskarl]
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["actions.runner.o.r1.service"]
+"""
+    )
+    assert cfg.web.enabled is False
+    assert cfg.web.bind == ("127.0.0.1",)
+    assert cfg.web.port == 6767
+
+
+def test_web_section_parsed():
+    cfg = _load_toml(
+        """
+[huskarl]
+
+[web]
+enabled = true
+bind = ["127.0.0.1", "tailscale"]
+port = 7000
+token_file = "~/tok"
+audit_file = "/tmp/a.jsonl"
+gh_account = "alice"
+gh_config_dir = "~/gh"
+runner_version = "2.1.0"
+
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["actions.runner.o.r1.service"]
+"""
+    )
+    assert cfg.web.enabled is True
+    assert cfg.web.bind == ("127.0.0.1", "tailscale")
+    assert cfg.web.port == 7000
+    assert cfg.web.token_file == os.path.expanduser("~/tok")
+    assert cfg.web.gh_account == "alice"
+    assert cfg.web.gh_config_dir == os.path.expanduser("~/gh")
+    assert cfg.web.runner_version == "2.1.0"
+
+
+def test_web_nested_under_huskarl():
+    cfg = _load_toml(
+        """
+[huskarl.web]
+port = 7001
+
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["actions.runner.o.r1.service"]
+"""
+    )
+    assert cfg.web.port == 7001
+
+
+def test_web_both_locations_rejected():
+    try:
+        _load_toml(
+            """
+[web]
+port = 7001
+
+[huskarl.web]
+port = 7002
+
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["actions.runner.o.r1.service"]
+"""
+        )
+        assert False, "expected ConfigError"
+    except ConfigError as exc:
+        assert "not both" in str(exc)
+
+
+def test_web_invalid_port_raises():
+    for bad in ("0", "70000", '"x"'):
+        try:
+            _load_toml(
+                f"""
+[huskarl]
+
+[web]
+port = {bad}
+
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["actions.runner.o.r1.service"]
+"""
+            )
+            assert False, f"expected ConfigError for {bad}"
+        except ConfigError as exc:
+            assert "port" in str(exc)
+
+
+def test_web_bind_must_be_non_empty_list():
+    for bad in ("[]", '"127.0.0.1"', '[""]'):
+        try:
+            _load_toml(
+                f"""
+[huskarl]
+
+[web]
+bind = {bad}
+
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["actions.runner.o.r1.service"]
+"""
+            )
+            assert False, f"expected ConfigError for {bad}"
+        except ConfigError as exc:
+            assert "bind" in str(exc)
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

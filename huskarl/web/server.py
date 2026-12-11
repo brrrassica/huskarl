@@ -1,0 +1,247 @@
+"""Embedded HTTP server for the huskarl web UI.
+
+Runs inside the daemon but is deliberately decoupled from it: the daemon
+passes a `snapshot` callable and the server only reads configuration and
+serves requests. One ThreadingHTTPServer is started per configured bind
+address (``"tailscale"`` resolves to the Tailscale IPv4 at start time).
+"""
+
+from __future__ import annotations
+
+import http.server
+import mimetypes
+import os
+import socket
+import subprocess
+import threading
+import urllib.parse
+
+from .. import log
+from ..config import Config
+from . import api
+from .auth import LoginLimiter, SessionStore, load_or_create_token
+
+_STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+_MAX_BODY = 1 << 20
+
+
+class Context:
+    """Per-server request context shared by all handler threads."""
+
+    def __init__(self, config: Config, token: str, sessions: SessionStore,
+                 limiter: LoginLimiter, snapshot=None) -> None:
+        self.config = config
+        self.token = token
+        self.sessions = sessions
+        self.limiter = limiter
+        self.snapshot = snapshot
+        self.audit_file = config.web.audit_file
+        self.gh_config_dir = config.web.gh_config_dir or None
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+    server_version = "huskarl"
+    sys_version = ""
+
+    @property
+    def ctx(self) -> Context:
+        return self.server.ctx  # type: ignore[attr-defined]
+
+    def log_message(self, fmt, *args):  # never log bodies or tokens
+        log.debug("web: " + fmt % args)
+
+    def do_GET(self):
+        self._dispatch("GET")
+
+    def do_HEAD(self):
+        self._dispatch("HEAD")
+
+    def do_POST(self):
+        self._dispatch("POST")
+
+    def do_PUT(self):
+        self._dispatch("PUT")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
+    def do_OPTIONS(self):
+        self._dispatch("OPTIONS")
+
+    def _read_body(self) -> bytes | None:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except ValueError:
+            return None
+        if length < 0 or length > _MAX_BODY:
+            return None
+        return self.rfile.read(length) if length else b""
+
+    def _dispatch(self, method: str) -> None:
+        parsed = urllib.parse.urlsplit(self.path)
+        body = self._read_body() if method in ("POST", "PUT", "DELETE") else b""
+        if body is None:
+            self._send(api.json_response(413, {"error": "request body too large"}))
+            return
+        client_ip = self.client_address[0] if self.client_address else ""
+        try:
+            resp = api.handle(self.ctx, method, parsed.path, parsed.query,
+                              body, self.headers, client_ip)
+        except Exception as exc:  # a handler bug must not kill the server thread
+            log.error(f"web: unhandled error for {parsed.path}: {exc}")
+            resp = api.json_response(500, {"error": "internal error"})
+        if resp is not None:
+            self._send(resp, head_only=(method == "HEAD"))
+        elif method in ("GET", "HEAD"):
+            self._send_static(parsed.path, head_only=(method == "HEAD"))
+        else:
+            self._send(api.json_response(405, {"error": "method not allowed"}))
+
+    def _send(self, resp: api.Response, head_only: bool = False) -> None:
+        self.send_response(resp.status)
+        self.send_header("Content-Type", resp.content_type)
+        self.send_header("Content-Length", str(len(resp.body)))
+        if resp.content_type.startswith("application/json"):
+            self.send_header("Cache-Control", "no-store")
+        else:
+            self.send_header("Cache-Control", "no-cache")
+        for key, value in resp.headers:
+            self.send_header(key, value)
+        self._security_headers()
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(resp.body)
+
+    def _security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; "
+            "base-uri 'none'",
+        )
+
+    def _send_static(self, path: str, head_only: bool = False) -> None:
+        root = os.path.realpath(_STATIC_DIR)
+        rel = path.lstrip("/") or "index.html"
+        target = os.path.realpath(os.path.join(root, rel))
+        if not (target == root or target.startswith(root + os.sep)):
+            self._send(api.json_response(404, {"error": "not found"}))
+            return
+        if os.path.isdir(target):
+            target = os.path.join(target, "index.html")
+        if not os.path.isfile(target) and "." not in os.path.basename(path):
+            # SPA history fallback: unknown client route -> index.html.
+            target = os.path.join(root, "index.html")
+        if not os.path.isfile(target):
+            if os.path.basename(path) in ("", "index.html"):
+                self._send(api.placeholder_page(), head_only=head_only)
+            else:
+                self._send(api.json_response(404, {"error": "not found"}))
+            return
+        ctype = mimetypes.guess_type(target)[0] or "application/octet-stream"
+        try:
+            with open(target, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            self._send(api.json_response(404, {"error": "not found"}))
+            return
+        self._send(api.Response(200, data, ctype), head_only=head_only)
+
+
+class _ThreadingServer(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+class _ThreadingServerV6(_ThreadingServer):
+    address_family = socket.AF_INET6
+
+
+def _tailscale_ip() -> str | None:
+    try:
+        cp = subprocess.run(["tailscale", "ip", "-4"], capture_output=True,
+                            text=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if cp.returncode != 0:
+        return None
+    for line in cp.stdout.splitlines():
+        line = line.strip()
+        if line:
+            return line
+    return None
+
+
+class WebServer:
+    """Owns the listener threads; started/stopped by the daemon."""
+
+    def __init__(self, config: Config, snapshot=None) -> None:
+        self.config = config
+        self.snapshot = snapshot
+        self.token = load_or_create_token(config.web.token_file)
+        self.sessions = SessionStore()
+        self.limiter = LoginLimiter()
+        self._servers: list[http.server.ThreadingHTTPServer] = []
+        self._threads: list[threading.Thread] = []
+
+    @property
+    def addresses(self) -> list[tuple[str, int]]:
+        return [srv.server_address[:2] for srv in self._servers]  # type: ignore[misc]
+
+    @staticmethod
+    def _bind_addrs(bind: tuple[str, ...]) -> list[str]:
+        out: list[str] = []
+        for entry in bind:
+            entry = entry.strip()
+            if entry == "tailscale":
+                ip = _tailscale_ip()
+                if ip is None:
+                    log.warn("web: 'tailscale' bind requested but no Tailscale "
+                             "IPv4 address was found; skipping it")
+                    continue
+                entry = ip
+            if entry not in out:
+                out.append(entry)
+        return out
+
+    def start(self) -> list[tuple[str, int]]:
+        ctx = Context(self.config, self.token, self.sessions,
+                      self.limiter, self.snapshot)
+        port = self.config.web.port
+        for addr in self._bind_addrs(self.config.web.bind):
+            cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer
+            try:
+                srv = cls((addr, port), _Handler)
+            except OSError as exc:
+                log.error(f"web: cannot bind {addr}:{port}: {exc}")
+                continue
+            srv.ctx = ctx  # type: ignore[attr-defined]
+            thread = threading.Thread(target=srv.serve_forever,
+                                      name=f"huskarl-web-{addr}",
+                                      daemon=True)
+            thread.start()
+            self._servers.append(srv)
+            self._threads.append(thread)
+        if not self._servers:
+            log.error("web: no listening address could be bound")
+        return self.addresses
+
+    def stop(self) -> None:
+        for srv in self._servers:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+        for srv in self._servers:
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+        for thread in self._threads:
+            thread.join(timeout=5)
+        self._servers.clear()
+        self._threads.clear()

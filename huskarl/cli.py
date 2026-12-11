@@ -1,14 +1,17 @@
 """huskarl command line: run the daemon, or inspect state once.
 
     huskarl run            # daemon loop (what systemd runs)
+    huskarl run --web      # daemon loop plus the embedded web UI
     huskarl once           # single reconcile pass, applies changes
     huskarl status         # report current vs desired, change nothing
     huskarl validate       # config check only
+    huskarl web-token      # print (or --rotate) the web UI token
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from . import config as config_mod
@@ -87,8 +90,31 @@ def cmd_once(args: argparse.Namespace) -> int:
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = config_mod.load(args.config)
     log.set_level(cfg.log_level)
-    daemon = Daemon(cfg, build_poller(cfg), dry_run=args.dry_run)
+    daemon = Daemon(cfg, build_poller(cfg), dry_run=args.dry_run,
+                    web=True if args.web else None)
     return daemon.run_forever()
+
+
+def cmd_web_token(args: argparse.Namespace) -> int:
+    from .web.auth import WebAuthError, load_or_create_token
+
+    cfg = config_mod.load(args.config)
+    path = cfg.web.token_file
+    if args.rotate:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"cannot rotate web token: {exc}", file=sys.stderr)
+            return 2
+    try:
+        token = load_or_create_token(path)
+    except WebAuthError as exc:
+        print(f"web token error: {exc}", file=sys.stderr)
+        return 2
+    print(token)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -100,13 +126,18 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("validate", help="check config and unit inventory").set_defaults(func=cmd_validate)
     sub.add_parser("status", help="one-shot status report").set_defaults(func=cmd_status)
 
-    for name, func, help_text in (
-        ("once", cmd_once, "single reconcile pass"),
-        ("run", cmd_run, "daemon loop"),
-    ):
-        p = sub.add_parser(name, help=help_text)
-        p.add_argument("--dry-run", action="store_true", help="log without applying")
-        p.set_defaults(func=func)
+    once = sub.add_parser("once", help="single reconcile pass")
+    once.add_argument("--dry-run", action="store_true", help="log without applying")
+    once.set_defaults(func=cmd_once)
+
+    run = sub.add_parser("run", help="daemon loop")
+    run.add_argument("--dry-run", action="store_true", help="log without applying")
+    run.add_argument("--web", action="store_true", help="serve the web UI on this run")
+    run.set_defaults(func=cmd_run)
+
+    web_token = sub.add_parser("web-token", help="print or rotate the web UI token")
+    web_token.add_argument("--rotate", action="store_true", help="generate a new token")
+    web_token.set_defaults(func=cmd_web_token)
 
     args = parser.parse_args(argv)
     try:

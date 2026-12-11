@@ -14,13 +14,13 @@ python3 -m huskarl --help
 
 ## Tests
 
-The planner is implemented as a pure function and is covered by dependency-free unit tests:
+The planner is implemented as a pure function and is covered by dependency-free unit tests. Every test module is standalone runnable:
 
 ```bash
-python3 tests/test_planner.py
+for f in tests/test_*.py; do python3 "$f" || exit 1; done
 ```
 
-Please run the tests before submitting changes.
+The web UI is a Vite SPA under `web/`; rebuild its static assets with `cd web && npm install && npm run build`. Please run both before submitting changes.
 
 ## Guidelines
 

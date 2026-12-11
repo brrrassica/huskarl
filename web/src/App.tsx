@@ -1,0 +1,333 @@
+import { useCallback, useEffect, useState } from "react";
+import type { FormEvent } from "react";
+import {
+  api,
+  ApiError,
+  setCsrf,
+  type RunnerRow,
+  type ScopeSnap,
+  type StatusResponse,
+} from "./api";
+
+function fmtDuration(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${s % 60}s`;
+  return `${Math.floor(m / 60)}h ${m % 60}m`;
+}
+
+function fmtTime(epoch: number | null | undefined): string {
+  if (!epoch) return "never";
+  return new Date(epoch * 1000).toLocaleTimeString();
+}
+
+function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <div className="metric">
+      <div className="metric-label">{label}</div>
+      <div className="metric-value">{value}</div>
+      {hint ? <div className="metric-hint">{hint}</div> : null}
+    </div>
+  );
+}
+
+function ScopeCard({ scope }: { scope: ScopeSnap }) {
+  return (
+    <section className="card">
+      <header className="card-head">
+        <div>
+          <h2>{scope.name}</h2>
+          <div className="muted">
+            {scope.kind}
+            {scope.repo ? ` · ${scope.repo}` : ""} · {scope.running}/{scope.total_runners} up
+          </div>
+        </div>
+        <div className="badges">
+          <span className="badge">busy {scope.busy}</span>
+          <span className="badge">q {scope.queued}</span>
+          <span className="badge">run {scope.in_progress}</span>
+          <span className={`badge ${scope.quiet_for === null ? "badge-active" : ""}`}>
+            {scope.quiet_for === null ? "active" : `quiet ${fmtDuration(scope.quiet_for)}`}
+          </span>
+        </div>
+      </header>
+      {scope.poll_error ? <p className="error-line">poll error: {scope.poll_error}</p> : null}
+      <table>
+        <thead>
+          <tr>
+            <th>unit</th>
+            <th>state</th>
+            <th>up</th>
+            <th>busy</th>
+          </tr>
+        </thead>
+        <tbody>
+          {scope.units.map((unit) => (
+            <tr key={unit.unit}>
+              <td className="mono">{unit.unit}</td>
+              <td className="mono">{unit.state.join("/")}</td>
+              <td>{unit.running ? "yes" : "no"}</td>
+              <td>{unit.busy ? "yes" : "no"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function RunnerTable({ rows, orphans }: { rows: RunnerRow[]; orphans: string[] }) {
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>Runner inventory</h2>
+        <span className="muted">{rows.length} configured</span>
+      </header>
+      <table>
+        <thead>
+          <tr>
+            <th>unit</th>
+            <th>scope</th>
+            <th>installed</th>
+            <th>state</th>
+            <th>up</th>
+            <th>busy</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.unit}>
+              <td className="mono">{row.unit}</td>
+              <td>{row.scope}</td>
+              <td>{row.installed ? "yes" : "no"}</td>
+              <td className="mono">{row.state.join("/")}</td>
+              <td>{row.running ? "yes" : "no"}</td>
+              <td>{row.busy ? "yes" : "no"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {orphans.length > 0 ? (
+        <p className="muted">
+          Orphaned installed units (not in config): <span className="mono">{orphans.join(", ")}</span>
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function Login({ onLogin }: { onLogin: (token: string) => Promise<void> }) {
+  const [token, setToken] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await onLogin(token);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="login">
+      <form className="card login-card" onSubmit={submit}>
+        <h1>huskarl</h1>
+        <p className="muted">Operator token required. Read it from the configured token file.</p>
+        <label>
+          Token
+          <input
+            type="password"
+            value={token}
+            onChange={(event) => setToken(event.target.value)}
+            autoFocus
+            autoComplete="current-password"
+          />
+        </label>
+        {error ? <p className="error-line">{error}</p> : null}
+        <button type="submit" disabled={busy || !token}>
+          {busy ? "Checking…" : "Sign in"}
+        </button>
+      </form>
+    </main>
+  );
+}
+
+export default function App() {
+  const [checking, setChecking] = useState(true);
+  const [authed, setAuthed] = useState(false);
+  const [status, setStatus] = useState<StatusResponse | null>(null);
+  const [runners, setRunners] = useState<RunnerRow[]>([]);
+  const [orphans, setOrphans] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [now, setNow] = useState(() => Date.now() / 1000);
+
+  useEffect(() => {
+    api
+      .session()
+      .then((session) => {
+        setCsrf(session.csrf);
+        setAuthed(true);
+      })
+      .catch(() => {
+        /* not signed in yet */
+      })
+      .finally(() => setChecking(false));
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [nextStatus, nextRunners] = await Promise.all([api.status(), api.runners()]);
+      setStatus(nextStatus);
+      setRunners(nextRunners.configured);
+      setOrphans(nextRunners.orphans);
+      setError("");
+    } catch (exc) {
+      if (exc instanceof ApiError && exc.status === 401) {
+        setAuthed(false);
+      } else {
+        setError(exc instanceof Error ? exc.message : String(exc));
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authed) return;
+    void refresh();
+    const timer = window.setInterval(() => {
+      void refresh();
+      setNow(Date.now() / 1000);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [authed, refresh]);
+
+  async function login(token: string) {
+    const result = await api.login(token);
+    setCsrf(result.csrf);
+    setAuthed(true);
+  }
+
+  async function logout() {
+    try {
+      await api.logout();
+    } catch {
+      /* session may already be gone */
+    }
+    setCsrf(null);
+    setAuthed(false);
+    setStatus(null);
+    setRunners([]);
+    setOrphans([]);
+  }
+
+  if (checking) {
+    return <main className="login"><p className="muted">Loading…</p></main>;
+  }
+  if (!authed) {
+    return <Login onLogin={login} />;
+  }
+
+  const daemon = status?.daemon;
+  const last = daemon?.last_tick ?? null;
+  const scopes = last?.scopes ?? [];
+  const totals = scopes.reduce(
+    (acc, scope) => ({
+      running: acc.running + scope.running,
+      busy: acc.busy + scope.busy,
+      queued: acc.queued + scope.queued,
+      inProgress: acc.inProgress + scope.in_progress,
+    }),
+    { running: 0, busy: 0, queued: 0, inProgress: 0 },
+  );
+  const budget = last?.budget;
+  const budgetPct = budget && budget.limit ? Math.round((budget.remaining / budget.limit) * 100) : null;
+
+  return (
+    <div className="app">
+      <header className="topbar">
+        <div>
+          <h1>huskarl</h1>
+          <span className="muted">
+            {status ? `${status.web.bind.join(", ")}:${status.web.port}` : ""}
+            {daemon?.dry_run ? " · dry run" : ""}
+            {last ? ` · tick ${fmtDuration(now - last.at)} ago` : " · waiting for first tick"}
+          </span>
+        </div>
+        <button className="ghost" onClick={() => void logout()}>
+          Sign out
+        </button>
+      </header>
+
+      {error ? <p className="error-line">{error}</p> : null}
+
+      <section className="metrics">
+        <Metric label="Runners up" value={String(totals.running)} hint={`cap ${daemon?.global_max_busy ?? "?"}`} />
+        <Metric label="Busy" value={String(totals.busy)} />
+        <Metric label="Queued" value={String(totals.queued)} />
+        <Metric label="In progress" value={String(totals.inProgress)} />
+        <Metric
+          label="API budget"
+          value={budget && budget.limit ? `${budget.remaining}/${budget.limit}` : "unknown"}
+          hint={budgetPct !== null ? `${budgetPct}% left` : undefined}
+        />
+        <Metric
+          label="Mem available"
+          value={last ? `${last.mem_available_mib} MiB` : "unknown"}
+          hint={last?.swap_free_pct != null ? `swap free ${last.swap_free_pct.toFixed(1)}%` : undefined}
+        />
+      </section>
+
+      {last ? (
+        <section className="card">
+          <header className="card-head">
+            <h2>Plan</h2>
+            <span className="muted">
+              {last.plan.actions.length} action{last.plan.actions.length === 1 ? "" : "s"} · last tick {fmtTime(last.at)}
+            </span>
+          </header>
+          {last.plan.actions.length === 0 ? (
+            <p className="muted">No actions this pass.</p>
+          ) : (
+            <ul className="actions">
+              {last.plan.actions.map((action) => (
+                <li key={`${action.verb}-${action.unit}`}>
+                  <span className={`verb verb-${action.verb}`}>{action.verb}</span>
+                  <span className="mono">{action.unit}</span>
+                  <span className="muted">({action.scope})</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {Object.keys(last.plan.notes).length > 0 ? (
+            <ul className="notes">
+              {Object.entries(last.plan.notes).map(([scope, note]) => (
+                <li key={scope}>
+                  <span className="mono">{scope}</span>: {note}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </section>
+      ) : (
+        <section className="card">
+          <h2>Waiting for the first reconcile pass</h2>
+          <p className="muted">
+            The daemon is running but has not completed a tick yet. This page refreshes every 5 seconds.
+          </p>
+        </section>
+      )}
+
+      {scopes.map((scope) => (
+        <ScopeCard key={scope.name} scope={scope} />
+      ))}
+
+      <RunnerTable rows={runners} orphans={orphans} />
+    </div>
+  );
+}

@@ -1,0 +1,304 @@
+"""Embedded web server: auth, CSRF, audit, static fallback, API routes."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from huskarl.config import Config, Scope, Web
+from huskarl.web.server import WebServer
+
+
+def _mk_cfg(tmp: str) -> Config:
+    scope = Scope(
+        name="s",
+        repo="owner/repo",
+        kind="repo",
+        runner_units=("actions.runner.owner-repo.runner.service",),
+        watch_repos=("owner/repo",),
+    )
+    web = Web(
+        enabled=True,
+        bind=("127.0.0.1",),
+        port=0,
+        token_file=os.path.join(tmp, "token"),
+        audit_file=os.path.join(tmp, "audit.jsonl"),
+        gh_config_dir=tmp,
+    )
+    return Config(scopes=(scope,), web=web)
+
+
+def _start(tmp: str, snapshot=None):
+    cfg = _mk_cfg(tmp)
+    srv = WebServer(cfg, snapshot=snapshot)
+    addrs = srv.start()
+    assert addrs, "server did not bind"
+    host, port = addrs[0]
+    return cfg, srv, f"http://{host}:{port}"
+
+
+def _req(base: str, method: str, path: str, body=None, headers=None):
+    data = None
+    hdrs = dict(headers or {})
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(base + path, data=data, method=method, headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, dict(exc.headers), exc.read()
+
+
+def _token(cfg: Config) -> str:
+    with open(cfg.web.token_file, encoding="utf-8") as fh:
+        return fh.read().strip()
+
+
+def test_healthz_without_auth():
+    tmp = tempfile.mkdtemp()
+    _, srv, base = _start(tmp)
+    try:
+        status, _, body = _req(base, "GET", "/api/healthz")
+        assert status == 200
+        assert json.loads(body)["ok"] is True
+    finally:
+        srv.stop()
+
+
+def test_api_requires_auth():
+    tmp = tempfile.mkdtemp()
+    _, srv, base = _start(tmp)
+    try:
+        status, _, _ = _req(base, "GET", "/api/status")
+        assert status == 401
+    finally:
+        srv.stop()
+
+
+def test_login_cookie_csrf_and_logout():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        token = _token(cfg)
+        status, headers, body = _req(base, "POST", "/api/login", {"token": token})
+        assert status == 200
+        csrf = json.loads(body)["csrf"]
+        assert csrf
+        set_cookie = headers.get("Set-Cookie", "")
+        assert "HttpOnly" in set_cookie and "SameSite=Strict" in set_cookie
+        cookie = set_cookie.split(";", 1)[0]
+
+        status, _, _ = _req(base, "GET", "/api/status", headers={"Cookie": cookie})
+        assert status == 200
+
+        status, _, _ = _req(base, "POST", "/api/logout", {}, headers={"Cookie": cookie})
+        assert status == 403
+
+        status, _, _ = _req(base, "POST", "/api/logout", {},
+                            headers={"Cookie": cookie, "X-CSRF-Token": csrf})
+        assert status == 200
+    finally:
+        srv.stop()
+
+
+def test_bearer_token_auth():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        token = _token(cfg)
+        status, _, _ = _req(base, "GET", "/api/status",
+                            headers={"Authorization": f"Bearer {token}"})
+        assert status == 200
+        status, _, _ = _req(base, "GET", "/api/status",
+                            headers={"Authorization": "Bearer wrong"})
+        assert status == 401
+    finally:
+        srv.stop()
+
+
+def test_login_rate_limit():
+    tmp = tempfile.mkdtemp()
+    _, srv, base = _start(tmp)
+    try:
+        for _ in range(5):
+            status, _, _ = _req(base, "POST", "/api/login", {"token": "wrong"})
+            assert status == 401
+        status, _, _ = _req(base, "POST", "/api/login", {"token": "wrong"})
+        assert status == 429
+    finally:
+        srv.stop()
+
+
+def test_audit_log_records_actions_without_token():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        token = _token(cfg)
+        _req(base, "POST", "/api/login", {"token": token})
+        with open(cfg.web.audit_file, encoding="utf-8") as fh:
+            content = fh.read()
+        assert token not in content
+        entries = [json.loads(line) for line in content.splitlines()]
+        assert any(e["action"] == "login" and e["result"] == "ok" for e in entries)
+    finally:
+        srv.stop()
+
+
+def test_static_serves_spa_index_and_assets():
+    tmp = tempfile.mkdtemp()
+    _, srv, base = _start(tmp)
+    try:
+        status, headers, body = _req(base, "GET", "/")
+        assert status == 200
+        assert headers.get("Content-Type", "").startswith("text/html")
+        assert b'id="root"' in body
+        match = re.search(rb'src="(/assets/[^"]+\.js)"', body)
+        assert match, body
+        status, asset_headers, asset = _req(base, "GET", match.group(1).decode())
+        assert status == 200
+        assert "javascript" in asset_headers.get("Content-Type", "")
+        assert asset
+    finally:
+        srv.stop()
+
+
+def test_static_placeholder_when_bundle_absent():
+    from huskarl.web import server as server_mod
+
+    old = server_mod._STATIC_DIR
+    server_mod._STATIC_DIR = tempfile.mkdtemp()
+    tmp = tempfile.mkdtemp()
+    _, srv, base = _start(tmp)
+    try:
+        status, headers, body = _req(base, "GET", "/")
+        assert status == 200
+        assert headers.get("Content-Type", "").startswith("text/html")
+        assert b"huskarl web" in body
+    finally:
+        srv.stop()
+        server_mod._STATIC_DIR = old
+
+
+def test_status_uses_snapshot():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp, snapshot=lambda: {"scopes": ["s"]})
+    try:
+        status, _, body = _req(base, "GET", "/api/status",
+                               headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 200
+        assert json.loads(body)["daemon"] == {"scopes": ["s"]}
+    finally:
+        srv.stop()
+
+
+def _rich_snapshot():
+    unit = "actions.runner.owner-repo.runner.service"
+    orphan = "actions.runner.owner-repo.orphan.service"
+    return {
+        "installed_units": [unit, orphan],
+        "scopes": [{"name": "s", "runner_units": [unit]}],
+        "last_tick": {
+            "at": 123.0,
+            "budget": {"remaining": 4000, "limit": 5000},
+            "plan": {
+                "actions": [{"verb": "start", "unit": unit, "scope": "s"}],
+                "want": {"s": 2},
+                "notes": {"s": "work q=1 r=0 -> 2"},
+            },
+            "scopes": [{
+                "name": "s",
+                "units": [{"unit": unit, "state": ["active", "running"],
+                          "running": True, "busy": False}],
+            }],
+        },
+    }
+
+
+def test_plan_endpoint_serves_last_plan():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp, snapshot=_rich_snapshot)
+    try:
+        status, _, body = _req(base, "GET", "/api/plan",
+                               headers={"Authorization": f"Bearer {_token(cfg)}"})
+        data = json.loads(body)
+        assert status == 200
+        assert data["available"] is True
+        assert data["plan"]["want"] == {"s": 2}
+    finally:
+        srv.stop()
+
+
+def test_budget_endpoint_serves_last_budget():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp, snapshot=_rich_snapshot)
+    try:
+        status, _, body = _req(base, "GET", "/api/budget",
+                               headers={"Authorization": f"Bearer {_token(cfg)}"})
+        data = json.loads(body)
+        assert status == 200
+        assert (data["remaining"], data["limit"]) == (4000, 5000)
+    finally:
+        srv.stop()
+
+
+def test_runners_endpoint_joins_observed_and_orphans():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp, snapshot=_rich_snapshot)
+    try:
+        status, _, body = _req(base, "GET", "/api/runners",
+                               headers={"Authorization": f"Bearer {_token(cfg)}"})
+        data = json.loads(body)
+        assert status == 200
+        assert data["configured"][0]["installed"] is True
+        assert data["configured"][0]["running"] is True
+        assert data["orphans"] == ["actions.runner.owner-repo.orphan.service"]
+    finally:
+        srv.stop()
+
+
+def test_gh_accounts_endpoint():
+    tmp = tempfile.mkdtemp()
+    with open(os.path.join(tmp, "hosts.yml"), "w", encoding="utf-8") as fh:
+        fh.write("github.com:\n  user: alice\n  users:\n    alice:\n      oauth_token: x\n")
+    bindir = tempfile.mkdtemp()
+    exe = os.path.join(bindir, "gh")
+    with open(exe, "w", encoding="utf-8") as fh:
+        fh.write("#!/bin/sh\necho \"Token scopes: 'repo'\"\nexit 0\n")
+    os.chmod(exe, 0o755)
+
+    cfg, srv, base = _start(tmp)
+    old_path = os.environ["PATH"]
+    os.environ["PATH"] = bindir + os.pathsep + old_path
+    try:
+        status, _, body = _req(base, "GET", "/api/gh/accounts",
+                               headers={"Authorization": f"Bearer {_token(cfg)}"})
+        data = json.loads(body)
+        assert status == 200
+        assert data["accounts"][0]["account"] == "alice"
+        assert data["status"]["scopes"] == ["repo"]
+    finally:
+        os.environ["PATH"] = old_path
+        srv.stop()
+
+
+if __name__ == "__main__":
+    failed = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except AssertionError as exc:
+                failed += 1
+                print(f"FAIL {name}: {exc}")
+    print(f"\n{'FAILED' if failed else 'ALL PASS'} ({failed} failures)")
+    raise SystemExit(1 if failed else 0)

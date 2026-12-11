@@ -42,9 +42,10 @@ Busy detection is based on whether a `Runner.Worker` child exists under the runn
 
 ```text
 .
-├── huskarl/               # application package
+├── huskarl/               # application package (web UI under huskarl/web/)
+├── web/                   # SPA source (Vite + React + TypeScript)
 ├── systemd/huskarl.service
-├── tests/test_planner.py
+├── tests/
 ├── huskarl.example.toml
 ├── CONTRIBUTING.md
 ├── LICENSE
@@ -131,6 +132,18 @@ View logs with:
 journalctl -u huskarl -f
 ```
 
+### Web UI
+
+The daemon can serve an embedded web UI/API on port 6767 (configure `[web]`, or pass `--web`):
+
+```bash
+sudo huskarl run --web       # or set [web] enabled = true
+sudo huskarl web-token       # print the operator token
+sudo huskarl web-token --rotate
+```
+
+It binds to `127.0.0.1` by default; add your LAN address or `"tailscale"` to `web.bind` to reach it remotely. Token auth is required. The server runs inside the root daemon, so treat the token like a root password, and prefer a Tailscale-only bind or TLS on an untrusted LAN.
+
 ## Configuration notes
 
 | Setting | Default (example) | Purpose |
@@ -162,10 +175,10 @@ With the shipped example (8 watched repos, 20 s): ~2,880 requests/hour against G
 ## Testing
 
 ```bash
-python3 tests/test_planner.py
+for f in tests/test_*.py; do python3 "$f" || exit 1; done
 ```
 
-The planner is a pure function, so policy rules are exercised without touching systemd.
+The planner is a pure function, so policy rules are exercised without touching systemd. The web UI is a Vite SPA; rebuild its static assets with `cd web && npm install && npm run build` (Node is only needed for that build, not at runtime).
 
 ## Development
 

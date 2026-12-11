@@ -1,0 +1,284 @@
+"""JSON API for the embedded web UI.
+
+Handlers are pure request/response functions: they never touch systemd or the
+network directly. Mutations will go through the daemon's control queue in a
+later phase; Phase 0 is auth, setup metadata, gh account discovery, status,
+and audit.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.parse
+from dataclasses import dataclass, field
+
+from .. import __version__
+from . import audit, gh
+from .auth import SESSION_COOKIE, token_ok
+
+
+@dataclass
+class Response:
+    status: int
+    body: bytes
+    content_type: str = "application/json"
+    headers: list[tuple[str, str]] = field(default_factory=list)
+
+
+def json_response(status: int, obj, headers=None) -> Response:
+    return Response(
+        status,
+        json.dumps(obj, sort_keys=True).encode("utf-8"),
+        "application/json",
+        list(headers or ()),
+    )
+
+
+_PLACEHOLDER = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>huskarl web</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 3rem auto; max-width: 42rem;
+         line-height: 1.5; color: #222; }
+  code { background: #f2f2f2; padding: 0.1rem 0.3rem; border-radius: 3px; }
+</style>
+</head>
+<body>
+<h1>huskarl web</h1>
+<p>The web UI bundle is not installed yet. The JSON API is available and
+requires the operator token.</p>
+<ul>
+  <li><code>GET /api/healthz</code> &mdash; unauthenticated liveness</li>
+  <li><code>POST /api/login</code> &mdash; <code>{"token": "..."}</code></li>
+  <li><code>GET /api/status</code> &mdash; daemon snapshot</li>
+</ul>
+</body>
+</html>
+"""
+
+
+def placeholder_page() -> Response:
+    return Response(200, _PLACEHOLDER.encode("utf-8"), "text/html; charset=utf-8")
+
+
+def _cookies(header: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in (header or "").split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name:
+            out[name] = value
+    return out
+
+
+def _bearer(headers) -> str | None:
+    value = headers.get("Authorization", "") or ""
+    if value.lower().startswith("bearer "):
+        return value[7:].strip()
+    return None
+
+
+def _auth(ctx, method: str, headers):
+    """('bearer', None) / ('session', sid) or an error Response."""
+    bearer = _bearer(headers)
+    if bearer is not None:
+        if token_ok(ctx.token, bearer):
+            return "bearer", None
+        return json_response(401, {"error": "invalid token"})
+
+    sid = _cookies(headers.get("Cookie", "")).get(SESSION_COOKIE)
+    if not ctx.sessions.csrf_for(sid):
+        return json_response(401, {"error": "authentication required"})
+    if method in ("POST", "PUT", "PATCH", "DELETE"):
+        if not ctx.sessions.csrf_ok(sid, headers.get("X-CSRF-Token")):
+            return json_response(403, {"error": "invalid CSRF token"})
+    return "session", sid
+
+
+_KNOWN = {
+    "/api/logout": {"POST"},
+    "/api/session": {"GET"},
+    "/api/setup": {"GET"},
+    "/api/gh/accounts": {"GET"},
+    "/api/status": {"GET"},
+    "/api/plan": {"GET"},
+    "/api/runners": {"GET"},
+    "/api/budget": {"GET"},
+    "/api/audit": {"GET"},
+}
+
+
+def handle(ctx, method: str, path: str, query: str, body: bytes,
+           headers, client_ip: str) -> Response | None:
+    """Route an API request; None means "not an API path, serve static"."""
+    if path == "/api/healthz":
+        if method not in ("GET", "HEAD"):
+            return json_response(405, {"error": "method not allowed"})
+        return json_response(200, {"ok": True, "service": "huskarl-web",
+                                   "version": __version__})
+    if path == "/api/login":
+        if method != "POST":
+            return json_response(405, {"error": "method not allowed"})
+        return _login(ctx, body, client_ip)
+    if not path.startswith("/api/"):
+        return None
+
+    auth = _auth(ctx, method, headers)
+    if isinstance(auth, Response):
+        return auth
+    kind, sid = auth
+
+    if path in _KNOWN and method not in _KNOWN[path]:
+        return json_response(405, {"error": "method not allowed"})
+
+    if path == "/api/logout":
+        return _logout(ctx, kind, sid, client_ip)
+    if path == "/api/session":
+        csrf = ctx.sessions.csrf_for(sid) if kind == "session" else None
+        return json_response(200, {"csrf": csrf, "kind": kind,
+                                   "gh_host": ctx.config.web.gh_host,
+                                   "gh_account": ctx.config.web.gh_account})
+    if path == "/api/setup":
+        return _setup(ctx)
+    if path == "/api/gh/accounts":
+        return _gh_accounts(ctx)
+    if path == "/api/status":
+        snapshot = ctx.snapshot() if ctx.snapshot else {}
+        return json_response(200, {
+            "web": {"bind": list(ctx.config.web.bind),
+                    "port": ctx.config.web.port},
+            "daemon": snapshot,
+        })
+    if path == "/api/plan":
+        last = _last_tick(ctx)
+        plan = last.get("plan")
+        return json_response(200, {
+            "available": plan is not None,
+            "at": last.get("at"),
+            "plan": plan,
+        })
+    if path == "/api/runners":
+        return _runners(ctx)
+    if path == "/api/budget":
+        last = _last_tick(ctx)
+        budget = last.get("budget") or {"remaining": 0, "limit": 0}
+        return json_response(200, {
+            "remaining": budget.get("remaining", 0),
+            "limit": budget.get("limit", 0),
+            "at": last.get("at"),
+        })
+    if path == "/api/audit":
+        limit_raw = urllib.parse.parse_qs(query).get("limit", ["100"])[0]
+        try:
+            limit = max(1, min(500, int(limit_raw)))
+        except ValueError:
+            limit = 100
+        return json_response(200, {"entries": audit.tail(ctx.audit_file, limit)})
+    return json_response(404, {"error": "not found"})
+
+
+def _login(ctx, body: bytes, client_ip: str) -> Response:
+    if ctx.limiter.blocked(client_ip):
+        audit.record(ctx.audit_file, "login", result="throttled",
+                     client_ip=client_ip, gh_account=ctx.config.web.gh_account)
+        return json_response(429, {"error": "too many attempts; try again later"})
+    try:
+        data = json.loads(body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return json_response(400, {"error": "invalid JSON"})
+    token = data.get("token") if isinstance(data, dict) else None
+    if not token_ok(ctx.token, token):
+        ctx.limiter.fail(client_ip)
+        audit.record(ctx.audit_file, "login", result="fail",
+                     client_ip=client_ip, gh_account=ctx.config.web.gh_account)
+        return json_response(401, {"error": "invalid token"})
+
+    ctx.limiter.reset(client_ip)
+    sid, csrf = ctx.sessions.create()
+    audit.record(ctx.audit_file, "login", result="ok", client_ip=client_ip,
+                 gh_account=ctx.config.web.gh_account)
+    # No `Secure` attribute: the default deployment is plain HTTP on a LAN or
+    # Tailscale address. Front the daemon with TLS if the network is untrusted.
+    cookie = f"{SESSION_COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/"
+    return json_response(200, {"ok": True, "csrf": csrf},
+                         headers=[("Set-Cookie", cookie)])
+
+
+def _logout(ctx, kind: str, sid: str | None, client_ip: str) -> Response:
+    if kind == "session":
+        ctx.sessions.drop(sid)
+    audit.record(ctx.audit_file, "logout", client_ip=client_ip,
+                 gh_account=ctx.config.web.gh_account)
+    cookie = f"{SESSION_COOKIE}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/"
+    return json_response(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
+
+
+def _setup(ctx) -> Response:
+    web = ctx.config.web
+    return json_response(200, {
+        "configured": bool(web.gh_account),
+        "gh_host": web.gh_host,
+        "gh_account": web.gh_account,
+        "gh_config_dir": web.gh_config_dir,
+        "bind": list(web.bind),
+        "port": web.port,
+        "token_file": web.token_file,
+        "audit_file": web.audit_file,
+        "runner_root": web.runner_root,
+        "runner_user": web.runner_user,
+        "runner_version": web.runner_version,
+    })
+
+
+def _gh_accounts(ctx) -> Response:
+    accounts = gh.list_accounts(path=gh.hosts_path(ctx.gh_config_dir))
+    status = gh.auth_status(ctx.config.web.gh_host, config_dir=ctx.gh_config_dir)
+    return json_response(200, {
+        "accounts": [
+            {"host": a.host, "account": a.account, "active": a.active}
+            for a in accounts
+        ],
+        "status": status,
+    })
+
+
+def _last_tick(ctx) -> dict:
+    snapshot = ctx.snapshot() if ctx.snapshot else {}
+    last = snapshot.get("last_tick")
+    return last if isinstance(last, dict) else {}
+
+
+def _runners(ctx) -> Response:
+    """Configured units joined with observed state, plus orphaned units."""
+    snapshot = ctx.snapshot() if ctx.snapshot else {}
+    installed = set(snapshot.get("installed_units") or ())
+    configured: list[dict] = []
+    for scope in snapshot.get("scopes") or ():
+        for unit in scope.get("runner_units") or ():
+            configured.append({"unit": unit, "scope": scope.get("name")})
+
+    observed: dict[str, dict] = {}
+    for scope in _last_tick(ctx).get("scopes") or ():
+        for entry in scope.get("units") or ():
+            observed[entry.get("unit", "")] = {
+                "state": entry.get("state", ["unknown", "unknown"]),
+                "running": bool(entry.get("running")),
+                "busy": bool(entry.get("busy")),
+            }
+    for item in configured:
+        info = observed.get(item["unit"], {})
+        item.update({
+            "installed": item["unit"] in installed,
+            "running": info.get("running", False),
+            "busy": info.get("busy", False),
+            "state": info.get("state", ["unknown", "unknown"]),
+        })
+
+    configured_units = {item["unit"] for item in configured}
+    return json_response(200, {
+        "configured": configured,
+        "installed": sorted(installed),
+        "orphans": sorted(installed - configured_units),
+    })

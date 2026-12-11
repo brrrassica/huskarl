@@ -1,0 +1,146 @@
+export type UnitSnap = {
+  unit: string;
+  state: [string, string];
+  running: boolean;
+  busy: boolean;
+};
+
+export type ScopeSnap = {
+  name: string;
+  kind: string;
+  repo: string;
+  label: string;
+  total_runners: number;
+  running: number;
+  busy: number;
+  queued: number;
+  in_progress: number;
+  poll_error: string;
+  quiet_for: number | null;
+  recent_starts: string[];
+  units: UnitSnap[];
+};
+
+export type Plan = {
+  actions: { verb: string; unit: string; scope: string }[];
+  want: Record<string, number>;
+  notes: Record<string, string>;
+};
+
+export type LastTick = {
+  at: number;
+  mem_available_mib: number;
+  swap_free_pct: number | null;
+  budget: { remaining: number; limit: number };
+  plan: Plan;
+  scopes: ScopeSnap[];
+};
+
+export type ScopeConfig = {
+  name: string;
+  kind: string;
+  repo: string;
+  runner_units: string[];
+  watch_repos: string[];
+};
+
+export type DaemonSnapshot = {
+  dry_run: boolean;
+  poll_interval: number;
+  global_max_busy: number;
+  idle_per_scope: number;
+  warm_per_active_scope: number;
+  drain_grace_seconds: number;
+  start_settle_seconds: number;
+  installed_units: string[];
+  scopes: ScopeConfig[];
+  last_tick: LastTick | null;
+};
+
+export type StatusResponse = {
+  web: { bind: string[]; port: number };
+  daemon: DaemonSnapshot;
+};
+
+export type SessionResponse = {
+  csrf: string | null;
+  kind: string;
+  gh_host: string;
+  gh_account: string;
+};
+
+export type RunnerRow = {
+  unit: string;
+  scope: string;
+  installed: boolean;
+  running: boolean;
+  busy: boolean;
+  state: [string, string];
+};
+
+export type RunnersResponse = {
+  configured: RunnerRow[];
+  installed: string[];
+  orphans: string[];
+};
+
+export type BudgetResponse = {
+  remaining: number;
+  limit: number;
+  at: number | null;
+};
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+let csrf: string | null = null;
+
+export function setCsrf(value: string | null): void {
+  csrf = value;
+}
+
+export function getCsrf(): string | null {
+  return csrf;
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body) headers.set("Content-Type", "application/json");
+  const method = (init.method ?? "GET").toUpperCase();
+  if (csrf && method !== "GET" && method !== "HEAD") {
+    headers.set("X-CSRF-Token", csrf);
+  }
+  const res = await fetch(path, { ...init, headers, credentials: "same-origin" });
+  if (!res.ok) {
+    let message = `${res.status} ${res.statusText}`;
+    try {
+      const data = (await res.json()) as { error?: string };
+      if (data.error) message = data.error;
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(res.status, message);
+  }
+  return (await res.json()) as T;
+}
+
+export const api = {
+  session: () => request<SessionResponse>("/api/session"),
+  login: (token: string) =>
+    request<{ ok: boolean; csrf: string }>("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
+  logout: () =>
+    request<{ ok: boolean }>("/api/logout", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
+  status: () => request<StatusResponse>("/api/status"),
+  runners: () => request<RunnersResponse>("/api/runners"),
+  budget: () => request<BudgetResponse>("/api/budget"),
+};

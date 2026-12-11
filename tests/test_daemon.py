@@ -160,6 +160,62 @@ def test_poll_error_reanchors_quiet_clock(monkeypatch=None):
             mp.undo()
 
 
+def test_web_snapshot_lists_scopes():
+    scope = mk_scope()
+    dm = daemon.Daemon(mk_cfg(scope), FakePoller())
+    snap = dm.web_snapshot()
+    assert snap["scopes"][0]["name"] == scope.name
+    assert snap["scopes"][0]["runner_units"] == list(scope.runner_units)
+    assert snap["dry_run"] is False
+
+
+def test_web_snapshot_includes_last_tick(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    cfg = mk_cfg(scope)
+    _patch_common(mp, scope)
+    mp.setattr(units, "unit_states",
+               lambda us: {u: ("active", "running") for u in us})
+    try:
+        dm = daemon.Daemon(cfg, FakePoller(queued=1))
+        assert dm.web_snapshot()["last_tick"] is None
+        dm.tick(apply=False)
+        last = dm.web_snapshot()["last_tick"]
+        assert last["scopes"][0]["name"] == scope.name
+        assert last["scopes"][0]["queued"] == 1
+        assert last["plan"]["want"][scope.name] == 3
+        assert last["budget"] == {"remaining": 5000, "limit": 5000}
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_start_and_stop_web(monkeypatch=None):
+    from huskarl.config import Web
+
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    tmp = tempfile.mkdtemp()
+    cfg = mk_cfg(scope, web=Web(
+        enabled=True,
+        bind=("127.0.0.1",),
+        port=0,
+        token_file=os.path.join(tmp, "token"),
+        audit_file=os.path.join(tmp, "audit.jsonl"),
+    ))
+    _patch_common(mp, scope)
+    try:
+        dm = daemon.Daemon(cfg, FakePoller())
+        dm.start_web()
+        assert dm._web_server is not None
+        assert dm._web_server.addresses
+        dm.stop_web()
+        assert dm._web_server is None
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
