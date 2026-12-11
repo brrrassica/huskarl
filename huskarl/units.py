@@ -274,3 +274,29 @@ def disable(unit: str) -> bool:
         log.warn(f"disable {unit} failed: {cp.stderr.strip()}")
         return False
     return True
+
+
+def enable(unit: str) -> bool:
+    """Allow the unit to autostart at boot (inverse of disable)."""
+    try:
+        cp = _run(["systemctl", "enable", unit], timeout=30)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log.warn(f"enable {unit} failed: {exc}")
+        return False
+    if cp.returncode != 0:
+        log.warn(f"enable {unit} failed: {cp.stderr.strip()}")
+        return False
+    return True
+
+
+def daemon_reload() -> bool:
+    """Reload systemd manager configuration after unit files change."""
+    try:
+        cp = _run(["systemctl", "daemon-reload"], timeout=30)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log.warn(f"daemon-reload failed: {exc}")
+        return False
+    if cp.returncode != 0:
+        log.warn(f"daemon-reload failed: {cp.stderr.strip()}")
+        return False
+    return True

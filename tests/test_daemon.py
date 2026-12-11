@@ -216,6 +216,146 @@ def test_start_and_stop_web(monkeypatch=None):
             mp.undo()
 
 
+def test_control_pause_pin_resume(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    cfg = mk_cfg(scope)
+    _patch_common(mp, scope)
+    try:
+        dm = daemon.Daemon(cfg, FakePoller())
+
+        future = dm.submit_command("pause_scope", scope=scope.name)
+        dm._drain_commands()
+        assert future.result()["override"] == {"paused": True}
+        assert dm.web_snapshot()["overrides"][scope.name] == {"paused": True}
+
+        future = dm.submit_command("set_scope_target", scope=scope.name, target=2)
+        dm._drain_commands()
+        assert future.result()["override"] == {"paused": True, "pin": 2}
+
+        future = dm.submit_command("resume_scope", scope=scope.name)
+        dm._drain_commands()
+        assert future.result()["override"] == {}
+        assert dm.web_snapshot()["overrides"] == {}
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_control_stop_refuses_busy_unit(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    cfg = mk_cfg(scope)
+    _patch_common(mp, scope)
+    mp.setattr(units, "is_busy", lambda u: True)
+    stopped: list[str] = []
+    mp.setattr(units, "stop", lambda u: stopped.append(u) or True)
+    try:
+        dm = daemon.Daemon(cfg, FakePoller())
+        future = dm.submit_command("stop_unit", unit=scope.runner_units[0])
+        dm._drain_commands()
+        result = future.result()
+        assert result["ok"] is False
+        assert "busy" in result["error"]
+        assert stopped == []
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_control_rejects_unknown_unit(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    cfg = mk_cfg(scope)
+    _patch_common(mp, scope)
+    try:
+        dm = daemon.Daemon(cfg, FakePoller())
+        future = dm.submit_command("start_unit", unit="nginx.service")
+        dm._drain_commands()
+        try:
+            future.result()
+            assert False, "expected ValueError"
+        except ValueError as exc:
+            assert "unknown runner unit" in str(exc)
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_control_start_enable_disable(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    cfg = mk_cfg(scope)
+    _patch_common(mp, scope)
+    calls: list[tuple[str, str]] = []
+    mp.setattr(units, "start", lambda u: calls.append(("start", u)) or True)
+    mp.setattr(units, "enable", lambda u: calls.append(("enable", u)) or True)
+    mp.setattr(units, "disable", lambda u: calls.append(("disable", u)) or True)
+    try:
+        dm = daemon.Daemon(cfg, FakePoller())
+        unit = scope.runner_units[0]
+        for kind in ("start_unit", "enable_unit", "disable_unit"):
+            future = dm.submit_command(kind, unit=unit)
+            dm._drain_commands()
+            assert future.result()["ok"] is True
+        assert calls == [("start", unit), ("enable", unit), ("disable", unit)]
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_operator_overrides_reach_planner(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    cfg = mk_cfg(scope)
+    _patch_common(mp, scope)
+    mp.setattr(units, "unit_states",
+               lambda us: {u: ("inactive", "dead") for u in us})
+    try:
+        dm = daemon.Daemon(cfg, FakePoller(queued=3))
+        dm._set_override(scope.name, paused=True)
+        assert dm.tick(apply=False).starts == []
+        dm._set_override(scope.name, paused=None, pin=2)
+        assert len(dm.tick(apply=False).starts) == 2
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_control_reload_config(monkeypatch=None):
+    from huskarl import config as config_mod
+
+    mp = _mp(monkeypatch)
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "huskarl.toml")
+
+    def write(name: str) -> None:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"""
+[huskarl]
+[[scope]]
+name = "{name}"
+kind = "repo"
+repo = "o/{name}"
+runner_units = ["actions.runner.o-{name}.x.service"]
+""")
+
+    write("a")
+    cfg = config_mod.load(path)
+    _patch_common(mp, cfg.scopes[0])
+    try:
+        dm = daemon.Daemon(cfg, FakePoller(), config_path=path)
+        write("b")
+        future = dm.submit_command("reload_config")
+        dm._drain_commands()
+        result = future.result()
+        assert result["ok"] is True
+        assert dm.cfg.scopes[0].name == "b"
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

@@ -194,6 +194,58 @@ def test_disable_calls_systemctl_disable(monkeypatch=None):
             mp.undo()
 
 
+def test_enable_calls_systemctl_enable(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        calls = []
+        def fake_run(argv, timeout=30):
+            calls.append(argv)
+            return CP()
+        mp.setattr(units, "_run", fake_run)
+        assert units.enable("x.service") is True
+        assert calls == [["systemctl", "enable", "x.service"]]
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_enable_returns_false_on_failure(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        mp.setattr(units, "_run", lambda *a, **k: CP(stderr="no", returncode=1))
+        assert units.enable("x.service") is False
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_daemon_reload_calls_systemctl(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        calls = []
+        def fake_run(argv, timeout=30):
+            calls.append(argv)
+            return CP()
+        mp.setattr(units, "_run", fake_run)
+        assert units.daemon_reload() is True
+        assert calls == [["systemctl", "daemon-reload"]]
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_daemon_reload_returns_false_on_oserror(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    try:
+        def boom(*a, **k):
+            raise OSError("no systemctl")
+        mp.setattr(units, "_run", boom)
+        assert units.daemon_reload() is False
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 def test_children_returns_none_on_listdir_error(monkeypatch=None):
     """A failed /proc traversal must be indeterminate, not empty."""
     mp = _mp(monkeypatch)

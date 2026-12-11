@@ -4,10 +4,14 @@ import {
   api,
   ApiError,
   setCsrf,
+  type Override,
   type RunnerRow,
   type ScopeSnap,
   type StatusResponse,
 } from "./api";
+
+type UnitAction = "start" | "stop" | "enable" | "disable";
+type ScopeAction = "pause" | "resume" | "drain" | "target";
 
 function fmtDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -32,7 +36,23 @@ function Metric({ label, value, hint }: { label: string; value: string; hint?: s
   );
 }
 
-function ScopeCard({ scope }: { scope: ScopeSnap }) {
+function ScopeCard({
+  scope,
+  override,
+  onUnit,
+  onScope,
+}: {
+  scope: ScopeSnap;
+  override?: Override;
+  onUnit: (unit: string, action: UnitAction) => void;
+  onScope: (scope: string, action: ScopeAction, body?: Record<string, unknown>) => void;
+}) {
+  const [pin, setPin] = useState("");
+  const paused = override?.paused ?? scope.paused;
+  const pinned = override?.pin ?? scope.pinned_target;
+  const pinValue = Number(pin);
+  const pinValid = pin !== "" && Number.isInteger(pinValue) && pinValue >= 0;
+
   return (
     <section className="card">
       <header className="card-head">
@@ -50,8 +70,42 @@ function ScopeCard({ scope }: { scope: ScopeSnap }) {
           <span className={`badge ${scope.quiet_for === null ? "badge-active" : ""}`}>
             {scope.quiet_for === null ? "active" : `quiet ${fmtDuration(scope.quiet_for)}`}
           </span>
+          {paused ? <span className="badge badge-warn">paused</span> : null}
+          {pinned !== null && pinned !== undefined ? (
+            <span className="badge badge-warn">pin {pinned}</span>
+          ) : null}
         </div>
       </header>
+
+      <div className="controls">
+        <button className="small" onClick={() => onScope(scope.name, paused ? "resume" : "pause")}>
+          {paused ? "Resume" : "Pause"}
+        </button>
+        <button className="small" onClick={() => onScope(scope.name, "drain")}>
+          Drain now
+        </button>
+        <input
+          className="pin-input"
+          value={pin}
+          onChange={(event) => setPin(event.target.value)}
+          placeholder="target"
+          inputMode="numeric"
+          aria-label="Pin runner target"
+        />
+        <button
+          className="small"
+          disabled={!pinValid}
+          onClick={() => onScope(scope.name, "target", { target: pinValue })}
+        >
+          Pin
+        </button>
+        {pinned !== null && pinned !== undefined ? (
+          <button className="small" onClick={() => onScope(scope.name, "resume")}>
+            Clear
+          </button>
+        ) : null}
+      </div>
+
       {scope.poll_error ? <p className="error-line">poll error: {scope.poll_error}</p> : null}
       <table>
         <thead>
@@ -60,6 +114,7 @@ function ScopeCard({ scope }: { scope: ScopeSnap }) {
             <th>state</th>
             <th>up</th>
             <th>busy</th>
+            <th>actions</th>
           </tr>
         </thead>
         <tbody>
@@ -69,6 +124,23 @@ function ScopeCard({ scope }: { scope: ScopeSnap }) {
               <td className="mono">{unit.state.join("/")}</td>
               <td>{unit.running ? "yes" : "no"}</td>
               <td>{unit.busy ? "yes" : "no"}</td>
+              <td className="row-actions">
+                {unit.running ? (
+                  <button className="small" disabled={unit.busy} onClick={() => onUnit(unit.unit, "stop")}>
+                    Stop
+                  </button>
+                ) : (
+                  <button className="small" onClick={() => onUnit(unit.unit, "start")}>
+                    Start
+                  </button>
+                )}
+                <button className="small ghost" onClick={() => onUnit(unit.unit, "enable")}>
+                  Enable
+                </button>
+                <button className="small ghost" onClick={() => onUnit(unit.unit, "disable")}>
+                  Disable
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -226,6 +298,24 @@ export default function App() {
     setOrphans([]);
   }
 
+  async function runControl(fn: () => Promise<unknown>) {
+    try {
+      await fn();
+      await refresh();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
+  function onUnit(unit: string, action: UnitAction) {
+    if (action === "stop" && !window.confirm(`Stop ${unit}?`)) return;
+    void runControl(() => api.controlUnit(unit, action));
+  }
+
+  function onScope(scope: string, action: ScopeAction, body?: Record<string, unknown>) {
+    void runControl(() => api.controlScope(scope, action, body));
+  }
+
   if (checking) {
     return <main className="login"><p className="muted">Loading…</p></main>;
   }
@@ -234,6 +324,7 @@ export default function App() {
   }
 
   const daemon = status?.daemon;
+  const overrides = daemon?.overrides ?? {};
   const last = daemon?.last_tick ?? null;
   const scopes = last?.scopes ?? [];
   const totals = scopes.reduce(
@@ -324,10 +415,31 @@ export default function App() {
       )}
 
       {scopes.map((scope) => (
-        <ScopeCard key={scope.name} scope={scope} />
+        <ScopeCard
+          key={scope.name}
+          scope={scope}
+          override={overrides[scope.name]}
+          onUnit={onUnit}
+          onScope={onScope}
+        />
       ))}
 
       <RunnerTable rows={runners} orphans={orphans} />
+
+      <section className="card">
+        <header className="card-head">
+          <h2>System</h2>
+          <span className="muted">mutations are executed by the daemon</span>
+        </header>
+        <div className="controls">
+          <button className="small" onClick={() => void runControl(() => api.reloadConfig())}>
+            Reload config
+          </button>
+          <button className="small ghost" onClick={() => void runControl(() => api.daemonReload())}>
+            Daemon reload
+          </button>
+        </div>
+      </section>
     </div>
   );
 }

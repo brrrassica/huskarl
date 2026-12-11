@@ -275,6 +275,45 @@ def test_activating_runner_is_not_restarted():
     assert s.runner_units[2] in started
 
 
+def test_paused_scope_holds_capacity():
+    s = mk_scope("paused", 3)
+    v = mk_view(s, up=2, queued=5)
+    v.paused = True
+    p = plan(cfg(), [v], now=1000.0, mem_available_mib=20000)
+    assert p.want[s.name] == 2
+    assert p.actions == []
+    assert "paused" in p.notes[s.name]
+
+
+def test_pinned_scope_scales_to_target_without_work():
+    s = mk_scope("pinned", 3)
+    v = mk_view(s, up=1)
+    v.pinned_target = 3
+    p = plan(cfg(), [v], now=1000.0, mem_available_mib=20000)
+    assert p.want[s.name] == 3
+    assert len(p.starts) == 2
+
+
+def test_pinned_scope_drains_to_target():
+    s = mk_scope("pinned", 3)
+    v = mk_view(s, up=3)
+    v.pinned_target = 1
+    p = plan(cfg(), [v], now=1000.0, mem_available_mib=20000)
+    assert p.want[s.name] == 1
+    assert len(p.stops) == 2
+
+
+def test_pinned_scope_never_stops_busy_runner():
+    s = mk_scope("pinned", 3)
+    busy = s.runner_units[2]
+    v = mk_view(s, up=3, busy=frozenset({busy}))
+    v.pinned_target = 1
+    p = plan(cfg(), [v], now=1000.0, mem_available_mib=20000)
+    assert p.want[s.name] == 1
+    assert busy not in [a.unit for a in p.stops]
+    assert len(p.stops) == 2
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

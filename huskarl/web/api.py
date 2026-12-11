@@ -107,6 +107,8 @@ _KNOWN = {
     "/api/runners": {"GET"},
     "/api/budget": {"GET"},
     "/api/audit": {"GET"},
+    "/api/system/daemon-reload": {"POST"},
+    "/api/config/reload": {"POST"},
 }
 
 
@@ -130,9 +132,32 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
         return auth
     kind, sid = auth
 
+    if path.startswith("/api/units/") and method == "POST":
+        parts = path.split("/")
+        if len(parts) == 5 and parts[4] in ("start", "stop", "enable", "disable"):
+            unit = urllib.parse.unquote(parts[3])
+            return _control(ctx, f"{parts[4]}_unit", client_ip, {"unit": unit})
+    if path.startswith("/api/scopes/") and method == "POST":
+        parts = path.split("/")
+        if len(parts) == 5:
+            scope = urllib.parse.unquote(parts[3])
+            action = parts[4]
+            if action in ("pause", "resume", "drain"):
+                return _control(ctx, f"{action}_scope", client_ip, {"scope": scope})
+            if action == "target":
+                data = _json_body(body)
+                if isinstance(data, Response):
+                    return data
+                return _control(ctx, "set_scope_target", client_ip,
+                                {"scope": scope, "target": data.get("target")})
+
     if path in _KNOWN and method not in _KNOWN[path]:
         return json_response(405, {"error": "method not allowed"})
 
+    if path == "/api/system/daemon-reload":
+        return _control(ctx, "daemon_reload", client_ip, {})
+    if path == "/api/config/reload":
+        return _control(ctx, "reload_config", client_ip, {})
     if path == "/api/logout":
         return _logout(ctx, kind, sid, client_ip)
     if path == "/api/session":
@@ -242,6 +267,44 @@ def _gh_accounts(ctx) -> Response:
         ],
         "status": status,
     })
+
+
+def _json_body(body: bytes) -> dict | Response:
+    try:
+        data = json.loads(body.decode("utf-8") or "{}")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return json_response(400, {"error": "invalid JSON"})
+    if not isinstance(data, dict):
+        return json_response(400, {"error": "expected a JSON object"})
+    return data
+
+
+def _control(ctx, kind: str, client_ip: str, params: dict) -> Response:
+    """Submit a mutation to the daemon and wait briefly for its result."""
+    target = params.get("unit") or params.get("scope") or ""
+    if ctx.control is None:
+        return json_response(503, {"error": "control API unavailable"})
+    future = ctx.control(kind, **params)
+    try:
+        result = future.result(timeout=20)
+    except TimeoutError:
+        audit.record(ctx.audit_file, f"control:{kind}", target=target,
+                     result="pending", client_ip=client_ip,
+                     gh_account=ctx.config.web.gh_account, params=params)
+        return json_response(202, {"status": "accepted",
+                                   "message": "command is still running"})
+    except Exception as exc:  # noqa: BLE001 - reported to the caller
+        audit.record(ctx.audit_file, f"control:{kind}", target=target,
+                     result="error", client_ip=client_ip,
+                     gh_account=ctx.config.web.gh_account, params=params)
+        return json_response(400, {"error": str(exc)})
+
+    ok = bool(result.get("ok", True)) if isinstance(result, dict) else bool(result)
+    audit.record(ctx.audit_file, f"control:{kind}", target=target,
+                 result="ok" if ok else "fail", client_ip=client_ip,
+                 gh_account=ctx.config.web.gh_account, params=params)
+    payload = result if isinstance(result, dict) else {"ok": ok}
+    return json_response(200 if ok else 409, payload)
 
 
 def _last_tick(ctx) -> dict:

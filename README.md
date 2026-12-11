@@ -144,6 +144,8 @@ sudo huskarl web-token --rotate
 
 It binds to `127.0.0.1` by default; add your LAN address or `"tailscale"` to `web.bind` to reach it remotely. Token auth is required. The server runs inside the root daemon, so treat the token like a root password, and prefer a Tailscale-only bind or TLS on an untrusted LAN.
 
+The dashboard is read-only until you use its controls: unit start/stop/enable/disable, scope pause/pin/drain, and config reload. The web layer never touches systemd itself; it queues commands that the daemon executes between reconcile passes, and every action is written to the audit log.
+
 ## Configuration notes
 
 | Setting | Default (example) | Purpose |

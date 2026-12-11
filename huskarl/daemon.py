@@ -2,19 +2,33 @@
 
 from __future__ import annotations
 
+import concurrent.futures
+import queue
 import signal
 import threading
 import time
+from dataclasses import dataclass, field
 
+from . import config as config_mod
 from . import log, mem, planner, units
 from .config import Config
 from .github import GitHubError, Poller, RateLimited
 from .state import State
 
 
+@dataclass
+class Command:
+    """A mutation requested by the web UI, executed by the reconcile loop."""
+
+    kind: str
+    params: dict = field(default_factory=dict)
+    future: concurrent.futures.Future = field(
+        default_factory=concurrent.futures.Future)
+
+
 class Daemon:
     def __init__(self, config: Config, poller: Poller, dry_run: bool = False,
-                 web: bool | None = None) -> None:
+                 web: bool | None = None, config_path: str | None = None) -> None:
         self.cfg = config
         self.poller = poller
         self.dry_run = dry_run
@@ -25,6 +39,10 @@ class Daemon:
         self._web_server = None
         self._snapshot_lock = threading.Lock()
         self._last_tick: dict | None = None
+        self._config_path = config_path
+        self._commands: queue.Queue[Command] = queue.Queue()
+        self._overrides: dict[str, dict] = {}
+        self._reload_requested = False
 
         # Validate the config against reality once at startup. A typo here
         # would otherwise leave a scope permanently under-provisioned.
@@ -45,9 +63,14 @@ class Daemon:
         log.info("stop requested")
         self._stop = True
 
+    def request_reload(self, *_args: object) -> None:
+        log.info("config reload requested")
+        self._reload_requested = True
+
     def run_forever(self) -> int:
         signal.signal(signal.SIGTERM, self.request_stop)
         signal.signal(signal.SIGINT, self.request_stop)
+        signal.signal(signal.SIGHUP, self.request_reload)
         self.state.load()
         self.start_web()
         log.info(
@@ -58,6 +81,11 @@ class Daemon:
         failures = 0
         try:
             while not self._stop:
+                if self._reload_requested:
+                    self._reload_requested = False
+                    result = self.reload_config()
+                    log.info(f"config reload: {result}")
+                self._drain_commands()
                 try:
                     self.tick()
                     failures = 0
@@ -81,7 +109,8 @@ class Daemon:
             return
         from .web.server import WebServer
 
-        server = WebServer(self.cfg, snapshot=self.web_snapshot)
+        server = WebServer(self.cfg, snapshot=self.web_snapshot,
+                           control=self.submit_command)
         addrs = server.start()
         self._web_server = server
         if addrs:
@@ -102,8 +131,11 @@ class Daemon:
         """
         with self._snapshot_lock:
             last_tick = self._last_tick
+            overrides = {name: dict(entry)
+                         for name, entry in self._overrides.items()}
         return {
             "dry_run": self.dry_run,
+            "overrides": overrides,
             "poll_interval": self.cfg.poll_interval,
             "global_max_busy": self.cfg.global_max_busy,
             "idle_per_scope": self.cfg.idle_per_scope,
@@ -163,6 +195,8 @@ class Daemon:
             "poll_error": view.poll_error,
             "quiet_for": quiet_for,
             "recent_starts": sorted(view.recent_starts),
+            "paused": view.paused,
+            "pinned_target": view.pinned_target,
             "units": [
                 {
                     "unit": unit,
@@ -174,15 +208,128 @@ class Daemon:
             ],
         }
 
+    # -- operator control ---------------------------------------------------
+    def submit_command(self, kind: str, **params) -> concurrent.futures.Future:
+        """Queue a mutation for the reconcile loop; returns its future."""
+        future: concurrent.futures.Future = concurrent.futures.Future()
+        self._commands.put(Command(kind=kind, params=params, future=future))
+        return future
+
+    def _drain_commands(self) -> None:
+        while True:
+            try:
+                cmd = self._commands.get_nowait()
+            except queue.Empty:
+                return
+            if cmd.future.cancelled():
+                continue
+            try:
+                result = self._execute(cmd.kind, cmd.params)
+            except Exception as exc:  # report to the caller, keep the loop alive
+                cmd.future.set_exception(exc)
+            else:
+                cmd.future.set_result(result)
+
+    def _execute(self, kind: str, params: dict):
+        if kind in ("start_unit", "stop_unit", "enable_unit", "disable_unit"):
+            return self._unit_command(kind, params)
+        if kind == "daemon_reload":
+            return {"ok": units.daemon_reload()}
+        if kind == "reload_config":
+            return self.reload_config()
+        if kind in ("pause_scope", "resume_scope", "drain_scope",
+                    "set_scope_target"):
+            return self._scope_command(kind, params)
+        raise ValueError(f"unknown command: {kind}")
+
+    def _unit_command(self, kind: str, params: dict) -> dict:
+        unit = params.get("unit")
+        known = {u for scope in self.cfg.scopes for u in scope.runner_units}
+        if unit not in known:
+            raise ValueError(f"unknown runner unit: {unit!r}")
+        if kind == "start_unit":
+            return {"ok": units.start(unit), "unit": unit}
+        if kind == "stop_unit":
+            # The same fail-closed busy guard the planner relies on: a manual
+            # stop must never kill a running job.
+            if units.is_busy(unit):
+                return {"ok": False, "unit": unit,
+                        "error": "unit is busy; refusing to stop"}
+            return {"ok": units.stop(unit), "unit": unit}
+        if kind == "enable_unit":
+            return {"ok": units.enable(unit), "unit": unit}
+        return {"ok": units.disable(unit), "unit": unit}
+
+    def _scope_command(self, kind: str, params: dict) -> dict:
+        name = params.get("scope")
+        try:
+            scope = self.cfg.scope_by_name(name)
+        except KeyError:
+            raise ValueError(f"unknown scope: {name!r}") from None
+        if kind == "pause_scope":
+            entry = self._set_override(name, paused=True)
+        elif kind == "resume_scope":
+            entry = self._set_override(name, paused=None, pin=None)
+        elif kind == "drain_scope":
+            entry = self._set_override(name, pin=planner.floor_for(self.cfg, scope))
+        else:
+            target = params.get("target")
+            if isinstance(target, bool) or not isinstance(target, int):
+                raise ValueError("target must be an integer")
+            if not 0 <= target <= scope.total_runners:
+                raise ValueError(
+                    f"target must be between 0 and {scope.total_runners}")
+            entry = self._set_override(name, pin=target)
+        return {"ok": True, "scope": name, "override": entry}
+
+    def _set_override(self, scope: str, **changes) -> dict:
+        with self._snapshot_lock:
+            entry = dict(self._overrides.get(scope, {}))
+            for key, value in changes.items():
+                if value is None:
+                    entry.pop(key, None)
+                else:
+                    entry[key] = value
+            if entry:
+                self._overrides[scope] = entry
+            else:
+                self._overrides.pop(scope, None)
+            return dict(entry)
+
+    def reload_config(self) -> dict:
+        """Re-read huskarl.toml and swap it in. Returns a result dict."""
+        try:
+            new_cfg = config_mod.load(self._config_path)
+        except config_mod.ConfigError as exc:
+            return {"ok": False, "error": str(exc)}
+        if new_cfg.state_file != self.cfg.state_file:
+            return {"ok": False,
+                    "error": "state_file cannot change at runtime; restart required"}
+        with self._snapshot_lock:
+            self.cfg = new_cfg
+            valid = {scope.name for scope in new_cfg.scopes}
+            self._overrides = {name: entry
+                               for name, entry in self._overrides.items()
+                               if name in valid}
+        self._installed_units = set(units.list_runner_units())
+        return {"ok": True, "scopes": len(new_cfg.scopes),
+                "note": "bind/port changes take effect after restart"}
+
     def _sleep(self, seconds: float) -> None:
         deadline = time.monotonic() + seconds
         while not self._stop and time.monotonic() < deadline:
+            self._drain_commands()
+            if self._stop:
+                return
             time.sleep(min(1.0, deadline - time.monotonic()))
 
     # -- one reconcile pass ------------------------------------------------
     def tick(self, apply: bool | None = None) -> planner.Plan:
         do_apply = (not self.dry_run) if apply is None else apply
         now = time.monotonic()
+        with self._snapshot_lock:
+            overrides = {name: dict(entry)
+                         for name, entry in self._overrides.items()}
 
         all_units = [u for s in self.cfg.scopes for u in s.runner_units]
         states = units.unit_states(all_units)
@@ -213,6 +360,7 @@ class Daemon:
                 else:
                     self.state.note_quiet(scope.name, now)
 
+            override = overrides.get(scope.name, {})
             views.append(planner.ScopeView(
                 scope=scope,
                 states={u: states.get(u, ("unknown", "unknown")) for u in scope.runner_units},
@@ -222,6 +370,8 @@ class Daemon:
                 poll_error=err,
                 quiet_since=self.state.quiet_since(scope.name),
                 recent_starts=frozenset(u for u in scope.runner_units if u in settled),
+                paused=bool(override.get("paused")),
+                pinned_target=override.get("pin"),
             ))
 
         mem_available = mem.available_mib()

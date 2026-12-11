@@ -36,6 +36,8 @@ class ScopeView:
     poll_error: str = ""
     quiet_since: float | None = None        # monotonic time scope went quiet
     recent_starts: frozenset[str] = frozenset()  # units started < settle ago
+    paused: bool = False                   # operator pause: hold exactly what runs
+    pinned_target: int | None = None        # operator pin: force this runner count
 
     @property
     def running_units(self) -> tuple[str, ...]:
@@ -111,6 +113,18 @@ def plan(config: Config, views: list[ScopeView], now: float,
     for view in views:
         name = view.scope.name
         floor = floor_for(config, view.scope)
+
+        if view.paused:
+            # Operator pause: freeze capacity exactly where it is. The busy
+            # guard still applies because no actions are emitted at all.
+            result.want[name] = view.running
+            result.notes[name] = "paused by operator; holding"
+            continue
+        if view.pinned_target is not None:
+            target = min(max(0, view.pinned_target), view.scope.total_runners)
+            result.want[name] = target
+            result.notes[name] = f"pinned to {target} by operator"
+            continue
 
         if view.has_work:
             target = min(config.warm_per_active_scope, view.scope.total_runners)

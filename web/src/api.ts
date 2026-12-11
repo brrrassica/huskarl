@@ -18,7 +18,17 @@ export type ScopeSnap = {
   poll_error: string;
   quiet_for: number | null;
   recent_starts: string[];
+  paused: boolean;
+  pinned_target: number | null;
   units: UnitSnap[];
+};
+
+export type Override = { paused?: boolean; pin?: number };
+
+export type ControlResult = {
+  ok?: boolean;
+  error?: string;
+  [key: string]: unknown;
 };
 
 export type Plan = {
@@ -54,6 +64,7 @@ export type DaemonSnapshot = {
   start_settle_seconds: number;
   installed_units: string[];
   scopes: ScopeConfig[];
+  overrides: Record<string, Override>;
   last_tick: LastTick | null;
 };
 
@@ -143,4 +154,25 @@ export const api = {
   status: () => request<StatusResponse>("/api/status"),
   runners: () => request<RunnersResponse>("/api/runners"),
   budget: () => request<BudgetResponse>("/api/budget"),
+  controlUnit: (unit: string, action: "start" | "stop" | "enable" | "disable") =>
+    request<ControlResult>(`/api/units/${encodeURIComponent(unit)}/${action}`, {
+      method: "POST",
+      body: "{}",
+    }),
+  controlScope: (
+    scope: string,
+    action: "pause" | "resume" | "drain" | "target",
+    body: Record<string, unknown> = {},
+  ) =>
+    request<ControlResult>(`/api/scopes/${encodeURIComponent(scope)}/${action}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  reloadConfig: () =>
+    request<ControlResult>("/api/config/reload", { method: "POST", body: "{}" }),
+  daemonReload: () =>
+    request<ControlResult>("/api/system/daemon-reload", {
+      method: "POST",
+      body: "{}",
+    }),
 };

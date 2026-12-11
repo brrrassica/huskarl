@@ -29,12 +29,13 @@ class Context:
     """Per-server request context shared by all handler threads."""
 
     def __init__(self, config: Config, token: str, sessions: SessionStore,
-                 limiter: LoginLimiter, snapshot=None) -> None:
+                 limiter: LoginLimiter, snapshot=None, control=None) -> None:
         self.config = config
         self.token = token
         self.sessions = sessions
         self.limiter = limiter
         self.snapshot = snapshot
+        self.control = control
         self.audit_file = config.web.audit_file
         self.gh_config_dir = config.web.gh_config_dir or None
 
@@ -179,9 +180,10 @@ def _tailscale_ip() -> str | None:
 class WebServer:
     """Owns the listener threads; started/stopped by the daemon."""
 
-    def __init__(self, config: Config, snapshot=None) -> None:
+    def __init__(self, config: Config, snapshot=None, control=None) -> None:
         self.config = config
         self.snapshot = snapshot
+        self.control = control
         self.token = load_or_create_token(config.web.token_file)
         self.sessions = SessionStore()
         self.limiter = LoginLimiter()
@@ -210,7 +212,7 @@ class WebServer:
 
     def start(self) -> list[tuple[str, int]]:
         ctx = Context(self.config, self.token, self.sessions,
-                      self.limiter, self.snapshot)
+                      self.limiter, self.snapshot, self.control)
         port = self.config.web.port
         for addr in self._bind_addrs(self.config.web.bind):
             cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer

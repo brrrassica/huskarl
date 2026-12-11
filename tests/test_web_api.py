@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 import re
@@ -35,9 +36,9 @@ def _mk_cfg(tmp: str) -> Config:
     return Config(scopes=(scope,), web=web)
 
 
-def _start(tmp: str, snapshot=None):
+def _start(tmp: str, snapshot=None, control=None):
     cfg = _mk_cfg(tmp)
-    srv = WebServer(cfg, snapshot=snapshot)
+    srv = WebServer(cfg, snapshot=snapshot, control=control)
     addrs = srv.start()
     assert addrs, "server did not bind"
     host, port = addrs[0]
@@ -261,6 +262,77 @@ def test_runners_endpoint_joins_observed_and_orphans():
         assert data["configured"][0]["installed"] is True
         assert data["configured"][0]["running"] is True
         assert data["orphans"] == ["actions.runner.owner-repo.orphan.service"]
+    finally:
+        srv.stop()
+
+
+def _fake_control(calls):
+    def control(kind, **params):
+        calls.append((kind, params))
+        future = concurrent.futures.Future()
+        future.set_result({"ok": True, "kind": kind, **params})
+        return future
+    return control
+
+
+def test_control_routes_submit_daemon_commands():
+    tmp = tempfile.mkdtemp()
+    calls: list[tuple[str, dict]] = []
+    cfg, srv, base = _start(tmp, control=_fake_control(calls))
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    unit = "actions.runner.owner-repo.runner.service"
+    try:
+        status, _, _ = _req(base, "POST", f"/api/units/{unit}/stop", {}, headers=auth)
+        assert status == 200
+        status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {}, headers=auth)
+        assert status == 200
+        status, _, _ = _req(base, "POST", "/api/scopes/s/target", {"target": 2}, headers=auth)
+        assert status == 200
+        status, _, _ = _req(base, "POST", "/api/config/reload", {}, headers=auth)
+        assert status == 200
+        assert calls == [
+            ("stop_unit", {"unit": unit}),
+            ("pause_scope", {"scope": "s"}),
+            ("set_scope_target", {"scope": "s", "target": 2}),
+            ("reload_config", {}),
+        ]
+        with open(cfg.web.audit_file, encoding="utf-8") as fh:
+            assert "control:pause_scope" in fh.read()
+    finally:
+        srv.stop()
+
+
+def test_control_requires_csrf_for_cookie_auth():
+    tmp = tempfile.mkdtemp()
+    calls: list[tuple[str, dict]] = []
+    cfg, srv, base = _start(tmp, control=_fake_control(calls))
+    try:
+        status, headers, body = _req(base, "POST", "/api/login", {"token": _token(cfg)})
+        assert status == 200
+        csrf = json.loads(body)["csrf"]
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+
+        status, _, _ = _req(base, "POST", "/api/scopes/s/resume", {},
+                            headers={"Cookie": cookie})
+        assert status == 403
+        assert calls == []
+
+        status, _, _ = _req(base, "POST", "/api/scopes/s/resume", {},
+                            headers={"Cookie": cookie, "X-CSRF-Token": csrf})
+        assert status == 200
+        assert calls == [("resume_scope", {"scope": "s"})]
+    finally:
+        srv.stop()
+
+
+def test_control_unavailable_without_daemon():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        status, _, body = _req(base, "POST", "/api/scopes/s/pause", {},
+                               headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 503
+        assert "unavailable" in json.loads(body)["error"]
     finally:
         srv.stop()
 
