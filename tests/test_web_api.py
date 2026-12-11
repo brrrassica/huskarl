@@ -66,6 +66,22 @@ def _token(cfg: Config) -> str:
         return fh.read().strip()
 
 
+def test_bind_addrs_resolve_lan_and_tailscale():
+    from huskarl.web import server as server_mod
+
+    old_lan, old_ts = server_mod._lan_ip, server_mod._tailscale_ip
+    server_mod._lan_ip = lambda: "192.168.1.5"
+    server_mod._tailscale_ip = lambda: "100.64.0.2"
+    try:
+        assert server_mod.WebServer._bind_addrs(
+            ("127.0.0.1", "lan", "tailscale", "192.168.1.5", " lan ")) == [
+                "127.0.0.1", "192.168.1.5", "100.64.0.2"]
+        server_mod._lan_ip = lambda: None
+        assert server_mod.WebServer._bind_addrs(("lan", "127.0.0.1")) == ["127.0.0.1"]
+    finally:
+        server_mod._lan_ip, server_mod._tailscale_ip = old_lan, old_ts
+
+
 def test_healthz_without_auth():
     tmp = tempfile.mkdtemp()
     _, srv, base = _start(tmp)

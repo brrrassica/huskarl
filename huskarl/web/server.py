@@ -3,7 +3,8 @@
 Runs inside the daemon but is deliberately decoupled from it: the daemon
 passes a `snapshot` callable and the server only reads configuration and
 serves requests. One ThreadingHTTPServer is started per configured bind
-address (``"tailscale"`` resolves to the Tailscale IPv4 at start time).
+address (``"tailscale"`` resolves to the Tailscale IPv4 and ``"lan"`` to the
+primary LAN IPv4 at start time).
 """
 
 from __future__ import annotations
@@ -195,6 +196,17 @@ def _tailscale_ip() -> str | None:
     return None
 
 
+def _lan_ip() -> str | None:
+    """Best-effort primary LAN IPv4 (no packets are sent for a UDP connect)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))  # TEST-NET-1; connect() only picks a route
+            ip = sock.getsockname()[0]
+    except OSError:
+        return None
+    return None if ip.startswith("127.") else ip
+
+
 class WebServer:
     """Owns the listener threads; started/stopped by the daemon."""
 
@@ -228,6 +240,13 @@ class WebServer:
                 if ip is None:
                     log.warn("web: 'tailscale' bind requested but no Tailscale "
                              "IPv4 address was found; skipping it")
+                    continue
+                entry = ip
+            elif entry == "lan":
+                ip = _lan_ip()
+                if ip is None:
+                    log.warn("web: 'lan' bind requested but no LAN IPv4 "
+                             "address was found; skipping it")
                     continue
                 entry = ip
             if entry not in out:

@@ -23,7 +23,11 @@ const STEPS = [
   { key: "review", title: "Review", icon: "check" as const },
 ];
 
-const BIND_PRESETS = ["127.0.0.1", "tailscale"];
+const BIND_PRESETS = [
+  { value: "127.0.0.1", label: "Localhost", hint: "127.0.0.1" },
+  { value: "lan", label: "LAN", hint: "auto-detected IPv4" },
+  { value: "tailscale", label: "Tailscale", hint: "auto-detected IP" },
+];
 
 export default function SetupWizard({ initial, firstRun, onDone, onClose }: Props) {
   const [step, setStep] = useState(0);
@@ -53,7 +57,7 @@ export default function SetupWizard({ initial, firstRun, onDone, onClose }: Prop
   }, []);
 
   const customBinds = useMemo(
-    () => bind.filter((entry) => !BIND_PRESETS.includes(entry)),
+    () => bind.filter((entry) => !BIND_PRESETS.some((preset) => preset.value === entry)),
     [bind],
   );
 
@@ -288,16 +292,16 @@ export default function SetupWizard({ initial, firstRun, onDone, onClose }: Prop
                   <code>tailscale</code> or a LAN address to reach it from other devices.
                 </p>
                 <div className="chip-row">
-                  {BIND_PRESETS.map((entry) => (
+                  {BIND_PRESETS.map((preset) => (
                     <button
-                      key={entry}
-                      className={`chip ${bind.includes(entry) ? "chip-on" : ""}`}
-                      onClick={() => toggleBind(entry)}
+                      key={preset.value}
+                      className={`chip ${bind.includes(preset.value) ? "chip-on" : ""}`}
+                      onClick={() => toggleBind(preset.value)}
                       type="button"
                     >
-                      {bind.includes(entry) ? <Icon name="check" size={14} /> : null}
-                      {entry === "tailscale" ? "Tailscale" : "Localhost"}
-                      <span className="muted">{entry === "tailscale" ? "auto-detected IP" : "127.0.0.1"}</span>
+                      {bind.includes(preset.value) ? <Icon name="check" size={14} /> : null}
+                      {preset.label}
+                      <span className="muted">{preset.hint}</span>
                     </button>
                   ))}
                   {customBinds.map((entry) => (
