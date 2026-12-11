@@ -117,6 +117,44 @@ export type BudgetResponse = {
   at: number | null;
 };
 
+export type SetupResponse = {
+  configured: boolean;
+  gh_host: string;
+  gh_account: string;
+  gh_config_dir: string;
+  bind: string[];
+  port: number;
+  token_file: string;
+  audit_file: string;
+  runner_root: string;
+  runner_user: string;
+  runner_version: string;
+};
+
+export type GhAccount = { host: string; account: string; active: boolean };
+
+export type GhAccountsResponse = {
+  accounts: GhAccount[];
+  status: unknown;
+};
+
+export type SetupPayload = {
+  gh_host?: string;
+  gh_account?: string;
+  gh_config_dir?: string;
+  bind?: string[];
+  port?: number;
+  runner_root?: string;
+  runner_user?: string;
+  runner_version?: string;
+};
+
+export type SetupSaveResponse = {
+  ok: boolean;
+  reload: unknown;
+  restart_required: boolean;
+};
+
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
     super(message);
@@ -225,4 +263,11 @@ export const api = {
     }),
   logs: (lines = 200) =>
     request<{ text: string; lines: number }>(`/api/logs?lines=${lines}`),
+  setup: () => request<SetupResponse>("/api/setup"),
+  saveSetup: (payload: SetupPayload) =>
+    request<SetupSaveResponse>("/api/setup", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  ghAccounts: () => request<GhAccountsResponse>("/api/gh/accounts"),
 };

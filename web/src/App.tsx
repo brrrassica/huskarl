@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import {
   api,
   ApiError,
@@ -9,11 +9,46 @@ import {
   type RunnerRow,
   type ScopeConfig,
   type ScopeSnap,
+  type SetupResponse,
   type StatusResponse,
 } from "./api";
+import { Icon } from "./icons";
+import type { IconName } from "./icons";
+import SetupWizard from "./SetupWizard";
 
 type UnitAction = "start" | "stop" | "enable" | "disable";
 type ScopeAction = "pause" | "resume" | "drain" | "target";
+
+const VIEWS = ["overview", "runners", "jobs", "config", "logs", "settings"] as const;
+type View = (typeof VIEWS)[number];
+
+const NAV: { label: string; items: { id: View; label: string; icon: IconName }[] }[] = [
+  { label: "Monitor", items: [{ id: "overview", label: "Overview", icon: "dashboard" }] },
+  {
+    label: "Operations",
+    items: [
+      { id: "runners", label: "Runners", icon: "runners" },
+      { id: "jobs", label: "Jobs", icon: "jobs" },
+    ],
+  },
+  {
+    label: "System",
+    items: [
+      { id: "config", label: "Configuration", icon: "config" },
+      { id: "logs", label: "Logs", icon: "logs" },
+      { id: "settings", label: "Settings", icon: "settings" },
+    ],
+  },
+];
+
+const TITLES: Record<View, { title: string; subtitle: string }> = {
+  overview: { title: "Overview", subtitle: "Fleet health, plan and per-scope governor state." },
+  runners: { title: "Runners", subtitle: "Create, activate and retire runners on this host." },
+  jobs: { title: "Jobs", subtitle: "Provisioning and discard jobs, one at a time." },
+  config: { title: "Configuration", subtitle: "Edit huskarl.toml and reload the daemon." },
+  logs: { title: "Logs", subtitle: "Recent daemon output from the journal." },
+  settings: { title: "Settings", subtitle: "Connection, GitHub identity and setup." },
+};
 
 function fmtDuration(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -34,12 +69,62 @@ function runnerName(unit: string): string {
   return parts[parts.length - 1] ?? "";
 }
 
-function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function readView(): View {
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  return (VIEWS as readonly string[]).includes(raw) ? (raw as View) : "overview";
+}
+
+function useHashView(): [View, (view: View) => void] {
+  const [view, setView] = useState<View>(readView);
+  useEffect(() => {
+    const onHash = () => setView(readView());
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+  const go = useCallback((next: View) => {
+    window.location.hash = `#/${next}`;
+    setView(next);
+  }, []);
+  return [view, go];
+}
+
+function Metric({
+  label,
+  value,
+  hint,
+  icon,
+}: {
+  label: string;
+  value: string;
+  hint?: string;
+  icon?: IconName;
+}) {
   return (
     <div className="metric">
-      <div className="metric-label">{label}</div>
+      <div className="metric-top">
+        <span className="metric-label">{label}</span>
+        {icon ? <span className="metric-icon"><Icon name={icon} size={16} /></span> : null}
+      </div>
       <div className="metric-value">{value}</div>
       {hint ? <div className="metric-hint">{hint}</div> : null}
+    </div>
+  );
+}
+
+function EmptyState({
+  icon,
+  title,
+  children,
+}: {
+  icon: IconName;
+  title: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="empty">
+      <span className="empty-icon"><Icon name={icon} size={26} /></span>
+      <h3>{title}</h3>
+      {children ? <p className="muted">{children}</p> : null}
     </div>
   );
 }
@@ -64,11 +149,14 @@ function ScopeCard({
   return (
     <section className="card">
       <header className="card-head">
-        <div>
-          <h2>{scope.name}</h2>
-          <div className="muted">
-            {scope.kind}
-            {scope.repo ? ` · ${scope.repo}` : ""} · {scope.running}/{scope.total_runners} up
+        <div className="card-title">
+          <span className="scope-mark">{scope.name.slice(0, 1).toUpperCase()}</span>
+          <div>
+            <h2>{scope.name}</h2>
+            <div className="muted">
+              {scope.kind}
+              {scope.repo ? ` · ${scope.repo}` : ""} · {scope.running}/{scope.total_runners} up
+            </div>
           </div>
         </div>
         <div className="badges">
@@ -89,7 +177,7 @@ function ScopeCard({
         <button className="small" onClick={() => onScope(scope.name, paused ? "resume" : "pause")}>
           {paused ? "Resume" : "Pause"}
         </button>
-        <button className="small" onClick={() => onScope(scope.name, "drain")}>
+        <button className="small ghost" onClick={() => onScope(scope.name, "drain")}>
           Drain now
         </button>
         <input
@@ -108,51 +196,58 @@ function ScopeCard({
           Pin
         </button>
         {pinned !== null && pinned !== undefined ? (
-          <button className="small" onClick={() => onScope(scope.name, "resume")}>
+          <button className="small ghost" onClick={() => onScope(scope.name, "resume")}>
             Clear
           </button>
         ) : null}
       </div>
 
       {scope.poll_error ? <p className="error-line">poll error: {scope.poll_error}</p> : null}
-      <table>
-        <thead>
-          <tr>
-            <th>unit</th>
-            <th>state</th>
-            <th>up</th>
-            <th>busy</th>
-            <th>actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {scope.units.map((unit) => (
-            <tr key={unit.unit}>
-              <td className="mono">{unit.unit}</td>
-              <td className="mono">{unit.state.join("/")}</td>
-              <td>{unit.running ? "yes" : "no"}</td>
-              <td>{unit.busy ? "yes" : "no"}</td>
-              <td className="row-actions">
-                {unit.running ? (
-                  <button className="small" disabled={unit.busy} onClick={() => onUnit(unit.unit, "stop")}>
-                    Stop
-                  </button>
-                ) : (
-                  <button className="small" onClick={() => onUnit(unit.unit, "start")}>
-                    Start
-                  </button>
-                )}
-                <button className="small ghost" onClick={() => onUnit(unit.unit, "enable")}>
-                  Enable
-                </button>
-                <button className="small ghost" onClick={() => onUnit(unit.unit, "disable")}>
-                  Disable
-                </button>
-              </td>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>unit</th>
+              <th>state</th>
+              <th>up</th>
+              <th>busy</th>
+              <th>actions</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {scope.units.map((unit) => (
+              <tr key={unit.unit}>
+                <td className="mono">{unit.unit}</td>
+                <td className="mono">{unit.state.join("/")}</td>
+                <td>{unit.running ? "yes" : "no"}</td>
+                <td>{unit.busy ? "yes" : "no"}</td>
+                <td className="row-actions">
+                  {unit.running ? (
+                    <button className="small" disabled={unit.busy} onClick={() => onUnit(unit.unit, "stop")}>
+                      Stop
+                    </button>
+                  ) : (
+                    <button className="small" onClick={() => onUnit(unit.unit, "start")}>
+                      Start
+                    </button>
+                  )}
+                  <button className="small ghost" onClick={() => onUnit(unit.unit, "enable")}>
+                    Enable
+                  </button>
+                  <button className="small ghost" onClick={() => onUnit(unit.unit, "disable")}>
+                    Disable
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {scope.units.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="muted">No units in this scope.</td>
+              </tr>
+            ) : null}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
@@ -173,47 +268,57 @@ function RunnerTable({
   return (
     <section className="card">
       <header className="card-head">
-        <h2>Runner inventory</h2>
-        <span className="muted">{rows.length} configured</span>
+        <div>
+          <h2>Runner inventory</h2>
+          <span className="muted">{rows.length} configured · {orphans.length} orphaned</span>
+        </div>
       </header>
-      <table>
-        <thead>
-          <tr>
-            <th>unit</th>
-            <th>scope</th>
-            <th>installed</th>
-            <th>state</th>
-            <th>up</th>
-            <th>busy</th>
-            <th>lifecycle</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row) => (
-            <tr key={row.unit}>
-              <td className="mono">{row.unit}</td>
-              <td>{row.scope}</td>
-              <td>{row.installed ? "yes" : "no"}</td>
-              <td className="mono">{row.state.join("/")}</td>
-              <td>{row.running ? "yes" : "no"}</td>
-              <td>{row.busy ? "yes" : "no"}</td>
-              <td className="row-actions">
-                <button className="small" onClick={() => onActivate(row)}>
-                  Activate
-                </button>
-                <button className="small ghost" onClick={() => onDeactivate(row)}>
-                  Deactivate
-                </button>
-                <button className="small danger" onClick={() => onDiscard(row)}>
-                  Discard
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      {rows.length === 0 ? (
+        <EmptyState icon="runners" title="No runners yet">
+          Create one above, or add a scope in Configuration first.
+        </EmptyState>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>unit</th>
+                <th>scope</th>
+                <th>installed</th>
+                <th>state</th>
+                <th>up</th>
+                <th>busy</th>
+                <th>lifecycle</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.unit}>
+                  <td className="mono">{row.unit}</td>
+                  <td>{row.scope}</td>
+                  <td>{row.installed ? "yes" : "no"}</td>
+                  <td className="mono">{row.state.join("/")}</td>
+                  <td>{row.running ? "yes" : "no"}</td>
+                  <td>{row.busy ? "yes" : "no"}</td>
+                  <td className="row-actions">
+                    <button className="small" onClick={() => onActivate(row)}>
+                      Activate
+                    </button>
+                    <button className="small ghost" onClick={() => onDeactivate(row)}>
+                      Deactivate
+                    </button>
+                    <button className="small danger" onClick={() => onDiscard(row)}>
+                      Discard
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
       {orphans.length > 0 ? (
-        <p className="muted">
+        <p className="muted orphan-note">
           Orphaned installed units (not in config): <span className="mono">{orphans.join(", ")}</span>
         </p>
       ) : null}
@@ -249,79 +354,97 @@ function CreateRunner({
   return (
     <section className="card">
       <header className="card-head">
-        <h2>Create runner</h2>
-        <span className="muted">registers with GitHub and installs a systemd unit</span>
+        <div>
+          <h2>Create runner</h2>
+          <span className="muted">Registers with GitHub and installs a systemd unit.</span>
+        </div>
+        <span className="badge"><Icon name="shield" size={13} /> audited</span>
       </header>
-      <form className="inline-form" onSubmit={submit}>
-        <select value={scope} onChange={(event) => setScope(event.target.value)} aria-label="Scope">
-          {scopes.map((entry) => (
-            <option key={entry.name} value={entry.name}>
-              {entry.name}
-            </option>
-          ))}
-        </select>
-        <input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          placeholder="runner name"
-          pattern="[A-Za-z0-9._\-]+"
-          maxLength={64}
-          required
-          aria-label="Runner name"
-        />
-        <input
-          value={labels}
-          onChange={(event) => setLabels(event.target.value)}
-          placeholder="labels (comma separated)"
-          aria-label="Runner labels"
-        />
-        <button type="submit" disabled={!scope || !name.trim()}>
-          Create
-        </button>
-      </form>
+      {scopes.length === 0 ? (
+        <EmptyState icon="config" title="No scopes configured">
+          Add a scope in Configuration before creating runners.
+        </EmptyState>
+      ) : (
+        <form className="inline-form" onSubmit={submit}>
+          <select value={scope} onChange={(event) => setScope(event.target.value)} aria-label="Scope">
+            {scopes.map((entry) => (
+              <option key={entry.name} value={entry.name}>
+                {entry.name}
+              </option>
+            ))}
+          </select>
+          <input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            placeholder="runner name"
+            pattern="[A-Za-z0-9._\-]+"
+            maxLength={64}
+            required
+            aria-label="Runner name"
+          />
+          <input
+            value={labels}
+            onChange={(event) => setLabels(event.target.value)}
+            placeholder="labels (comma separated)"
+            aria-label="Runner labels"
+          />
+          <button type="submit" disabled={!scope || !name.trim()}>
+            <Icon name="plus" size={15} /> Create
+          </button>
+        </form>
+      )}
     </section>
   );
 }
 
 function Jobs({ jobs, onCancel }: { jobs: Job[]; onCancel: (id: string) => void }) {
-  if (jobs.length === 0) return null;
   return (
     <section className="card">
       <header className="card-head">
-        <h2>Jobs</h2>
-        <span className="muted">provisioning and discard run one at a time</span>
+        <div>
+          <h2>Jobs</h2>
+          <span className="muted">Provisioning and discard run one at a time.</span>
+        </div>
       </header>
-      <table>
-        <thead>
-          <tr>
-            <th>kind</th>
-            <th>status</th>
-            <th>progress</th>
-            <th>actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {jobs.map((job) => {
-            const latest = job.progress[job.progress.length - 1] ?? "";
-            return (
-              <tr key={job.id}>
-                <td>{job.kind}</td>
-                <td className={`job-${job.status}`}>{job.status}</td>
-                <td className="muted">
-                  {job.error || latest || (job.status === "ok" ? "done" : "")}
-                </td>
-                <td className="row-actions">
-                  {job.status === "pending" || job.status === "running" ? (
-                    <button className="small ghost" onClick={() => onCancel(job.id)}>
-                      Cancel
-                    </button>
-                  ) : null}
-                </td>
+      {jobs.length === 0 ? (
+        <EmptyState icon="jobs" title="No jobs yet">
+          Create or discard a runner to see progress here.
+        </EmptyState>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>kind</th>
+                <th>status</th>
+                <th>progress</th>
+                <th>actions</th>
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
+            </thead>
+            <tbody>
+              {jobs.map((job) => {
+                const latest = job.progress[job.progress.length - 1] ?? "";
+                return (
+                  <tr key={job.id}>
+                    <td>{job.kind}</td>
+                    <td className={`job-${job.status}`}>{job.status}</td>
+                    <td className="muted">
+                      {job.error || latest || (job.status === "ok" ? "done" : "")}
+                    </td>
+                    <td className="row-actions">
+                      {job.status === "pending" || job.status === "running" ? (
+                        <button className="small ghost" onClick={() => onCancel(job.id)}>
+                          Cancel
+                        </button>
+                      ) : null}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }
@@ -363,15 +486,18 @@ function ConfigEditor() {
   return (
     <section className="card">
       <header className="card-head">
-        <h2>Config</h2>
-        <span className="muted mono">{path}</span>
+        <div>
+          <h2>huskarl.toml</h2>
+          <span className="muted mono">{path}</span>
+        </div>
+        <span className="badge">validated before save</span>
       </header>
       <textarea
         className="config-editor"
         value={text}
         onChange={(event) => setText(event.target.value)}
         spellCheck={false}
-        rows={18}
+        rows={20}
         aria-label="huskarl.toml"
       />
       <div className="controls">
@@ -408,9 +534,12 @@ function LogsView() {
   return (
     <section className="card">
       <header className="card-head">
-        <h2>Logs</h2>
+        <div>
+          <h2>Daemon log</h2>
+          <span className="muted">journalctl -u huskarl · last 300 lines</span>
+        </div>
         <button className="small ghost" onClick={() => void load()}>
-          Refresh
+          <Icon name="refresh" size={14} /> Refresh
         </button>
       </header>
       {error ? <p className="error-line">{error}</p> : null}
@@ -439,23 +568,31 @@ function Login({ onLogin }: { onLogin: (token: string) => Promise<void> }) {
 
   return (
     <main className="login">
+      <div className="login-glow" aria-hidden="true" />
       <form className="card login-card" onSubmit={submit}>
-        <h1>huskarl</h1>
-        <p className="muted">Operator token required. Read it from the configured token file.</p>
-        <label>
-          Token
+        <div className="login-brand">
+          <span className="brand-mark">h</span>
+          <div>
+            <h1>huskarl</h1>
+            <p className="muted">Self-hosted GitHub Actions runner control.</p>
+          </div>
+        </div>
+        <label className="field">
+          <span>Operator token</span>
           <input
             type="password"
             value={token}
             onChange={(event) => setToken(event.target.value)}
             autoFocus
             autoComplete="current-password"
+            placeholder="Read it from the configured token file"
           />
         </label>
         {error ? <p className="error-line">{error}</p> : null}
         <button type="submit" disabled={busy || !token}>
-          {busy ? "Checking…" : "Sign in"}
+          {busy ? "Checking…" : "Sign in"} <Icon name="arrow-right" size={15} />
         </button>
+        <p className="hint">The token is created on first start in the configured token file.</p>
       </form>
     </main>
   );
@@ -468,8 +605,15 @@ export default function App() {
   const [runners, setRunners] = useState<RunnerRow[]>([]);
   const [orphans, setOrphans] = useState<string[]>([]);
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [setup, setSetup] = useState<SetupResponse | null>(null);
+  const [showWizard, setShowWizard] = useState(false);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now() / 1000);
+  const [view, go] = useHashView();
+  const [collapsed, setCollapsed] = useState(
+    () => window.localStorage.getItem("huskarl.sidebar") === "collapsed",
+  );
+  const [drawer, setDrawer] = useState(false);
 
   useEffect(() => {
     api
@@ -505,6 +649,21 @@ export default function App() {
     }
   }, []);
 
+  const loadSetup = useCallback(async () => {
+    try {
+      const next = await api.setup();
+      setSetup(next);
+      if (!next.configured) setShowWizard(true);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!authed) return;
+    void loadSetup();
+  }, [authed, loadSetup]);
+
   useEffect(() => {
     if (!authed) return;
     void refresh();
@@ -533,6 +692,8 @@ export default function App() {
     setRunners([]);
     setOrphans([]);
     setJobs([]);
+    setSetup(null);
+    setShowWizard(false);
   }
 
   async function runControl(fn: () => Promise<unknown>) {
@@ -555,6 +716,7 @@ export default function App() {
 
   function onCreate(scope: string, name: string, labels: string[]) {
     void runControl(() => api.createRunner(scope, name, labels));
+    go("jobs");
   }
 
   function onActivate(row: RunnerRow) {
@@ -575,8 +737,29 @@ export default function App() {
     void runControl(() => api.discardRunner(row.unit, typed));
   }
 
+  function toggleSidebar() {
+    if (window.matchMedia("(max-width: 900px)").matches) {
+      setDrawer((value) => !value);
+      return;
+    }
+    setCollapsed((value) => {
+      const next = !value;
+      window.localStorage.setItem("huskarl.sidebar", next ? "collapsed" : "expanded");
+      return next;
+    });
+  }
+
+  function navigate(next: View) {
+    go(next);
+    setDrawer(false);
+  }
+
   if (checking) {
-    return <main className="login"><p className="muted">Loading…</p></main>;
+    return (
+      <main className="login">
+        <p className="muted">Loading…</p>
+      </main>
+    );
   }
   if (!authed) {
     return <Login onLogin={login} />;
@@ -597,122 +780,289 @@ export default function App() {
   );
   const budget = last?.budget;
   const budgetPct = budget && budget.limit ? Math.round((budget.remaining / budget.limit) * 100) : null;
+  const activeJobs = jobs.filter((job) => job.status === "pending" || job.status === "running").length;
+  const heading = TITLES[view];
 
   return (
-    <div className="app">
-      <header className="topbar">
-        <div>
-          <h1>huskarl</h1>
-          <span className="muted">
-            {status ? `${status.web.bind.join(", ")}:${status.web.port}` : ""}
-            {daemon?.dry_run ? " · dry run" : ""}
-            {last ? ` · tick ${fmtDuration(now - last.at)} ago` : " · waiting for first tick"}
-          </span>
-        </div>
-        <button className="ghost" onClick={() => void logout()}>
-          Sign out
-        </button>
-      </header>
-
-      {error ? <p className="error-line">{error}</p> : null}
-
-      <section className="metrics">
-        <Metric label="Runners up" value={String(totals.running)} hint={`cap ${daemon?.global_max_busy ?? "?"}`} />
-        <Metric label="Busy" value={String(totals.busy)} />
-        <Metric label="Queued" value={String(totals.queued)} />
-        <Metric label="In progress" value={String(totals.inProgress)} />
-        <Metric
-          label="API budget"
-          value={budget && budget.limit ? `${budget.remaining}/${budget.limit}` : "unknown"}
-          hint={budgetPct !== null ? `${budgetPct}% left` : undefined}
-        />
-        <Metric
-          label="Mem available"
-          value={last ? `${last.mem_available_mib} MiB` : "unknown"}
-          hint={last?.swap_free_pct != null ? `swap free ${last.swap_free_pct.toFixed(1)}%` : undefined}
-        />
-      </section>
-
-      {last ? (
-        <section className="card">
-          <header className="card-head">
-            <h2>Plan</h2>
-            <span className="muted">
-              {last.plan.actions.length} action{last.plan.actions.length === 1 ? "" : "s"} · last tick {fmtTime(last.at)}
-            </span>
-          </header>
-          {last.plan.actions.length === 0 ? (
-            <p className="muted">No actions this pass.</p>
-          ) : (
-            <ul className="actions">
-              {last.plan.actions.map((action) => (
-                <li key={`${action.verb}-${action.unit}`}>
-                  <span className={`verb verb-${action.verb}`}>{action.verb}</span>
-                  <span className="mono">{action.unit}</span>
-                  <span className="muted">({action.scope})</span>
-                </li>
-              ))}
-            </ul>
-          )}
-          {Object.keys(last.plan.notes).length > 0 ? (
-            <ul className="notes">
-              {Object.entries(last.plan.notes).map(([scope, note]) => (
-                <li key={scope}>
-                  <span className="mono">{scope}</span>: {note}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </section>
-      ) : (
-        <section className="card">
-          <h2>Waiting for the first reconcile pass</h2>
-          <p className="muted">
-            The daemon is running but has not completed a tick yet. This page refreshes every 5 seconds.
-          </p>
-        </section>
-      )}
-
-      {scopes.map((scope) => (
-        <ScopeCard
-          key={scope.name}
-          scope={scope}
-          override={overrides[scope.name]}
-          onUnit={onUnit}
-          onScope={onScope}
-        />
-      ))}
-
-      <CreateRunner scopes={daemon?.scopes ?? []} onCreate={onCreate} />
-
-      <RunnerTable
-        rows={runners}
-        orphans={orphans}
-        onActivate={onActivate}
-        onDeactivate={onDeactivate}
-        onDiscard={onDiscard}
+    <div className={`shell ${collapsed ? "sidebar-collapsed" : ""}`}>
+      <div
+        className={`scrim ${drawer ? "show" : ""}`}
+        onClick={() => setDrawer(false)}
+        aria-hidden="true"
       />
-
-      <Jobs jobs={jobs} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
-
-      <ConfigEditor />
-
-      <LogsView />
-
-      <section className="card">
-        <header className="card-head">
-          <h2>System</h2>
-          <span className="muted">mutations are executed by the daemon</span>
-        </header>
-        <div className="controls">
-          <button className="small" onClick={() => void runControl(() => api.reloadConfig())}>
-            Reload config
+      <aside className={`sidebar ${drawer ? "drawer-open" : ""}`}>
+        <div className="sidebar-head">
+          <button className="brand" onClick={() => navigate("overview")} title="huskarl">
+            <span className="brand-mark">h</span>
+            <span className="brand-text">
+              <strong>huskarl</strong>
+              <small>runner control</small>
+            </span>
           </button>
-          <button className="small ghost" onClick={() => void runControl(() => api.daemonReload())}>
-            Daemon reload
+          <button className="icon-btn sidebar-toggle" onClick={toggleSidebar} title="Toggle sidebar">
+            <Icon name={collapsed ? "chevron" : "menu"} size={17} />
           </button>
         </div>
-      </section>
+
+        <nav className="nav">
+          {NAV.map((group) => (
+            <div className="nav-group" key={group.label}>
+              <div className="nav-group-label">{group.label}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  className={`nav-item ${view === item.id ? "active" : ""}`}
+                  onClick={() => navigate(item.id)}
+                  title={item.label}
+                >
+                  <Icon name={item.icon} />
+                  <span className="nav-label">{item.label}</span>
+                  {item.id === "jobs" && activeJobs > 0 ? (
+                    <span className="nav-badge">{activeJobs}</span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+          ))}
+        </nav>
+
+        <div className="sidebar-foot">
+          <div className="conn">
+            <span className={`dot ${last ? "dot-ok" : ""}`} />
+            <span className="nav-label">
+              {status ? `${status.web.bind.join(", ")}:${status.web.port}` : "connecting…"}
+            </span>
+          </div>
+          <button className="nav-item" onClick={() => void logout()} title="Sign out">
+            <Icon name="logout" />
+            <span className="nav-label">Sign out</span>
+          </button>
+        </div>
+      </aside>
+
+      <main className="main">
+        <header className="main-head">
+          <div className="head-left">
+            <button className="icon-btn mobile-menu" onClick={() => setDrawer(true)} title="Menu">
+              <Icon name="menu" />
+            </button>
+            <div>
+              <h1>{heading.title}</h1>
+              <p className="muted">{heading.subtitle}</p>
+            </div>
+          </div>
+          <div className="head-actions">
+            {daemon?.dry_run ? <span className="badge badge-warn">dry run</span> : null}
+            <span className="badge">
+              {last ? `tick ${fmtDuration(now - last.at)} ago` : "waiting for first tick"}
+            </span>
+            <button className="ghost small" onClick={() => void refresh()}>
+              <Icon name="refresh" size={15} /> Refresh
+            </button>
+          </div>
+        </header>
+
+        {error ? <p className="error-line">{error}</p> : null}
+
+        {view === "overview" ? (
+          <div className="view">
+            <section className="metrics">
+              <Metric label="Runners up" value={String(totals.running)} hint={`cap ${daemon?.global_max_busy ?? "?"}`} icon="runners" />
+              <Metric label="Busy" value={String(totals.busy)} icon="spark" />
+              <Metric label="Queued" value={String(totals.queued)} icon="jobs" />
+              <Metric label="In progress" value={String(totals.inProgress)} icon="jobs" />
+              <Metric
+                label="API budget"
+                value={budget && budget.limit ? `${budget.remaining}/${budget.limit}` : "unknown"}
+                hint={budgetPct !== null ? `${budgetPct}% left` : undefined}
+                icon="shield"
+              />
+              <Metric
+                label="Mem available"
+                value={last ? `${last.mem_available_mib} MiB` : "unknown"}
+                hint={last?.swap_free_pct != null ? `swap free ${last.swap_free_pct.toFixed(1)}%` : undefined}
+                icon="server"
+              />
+            </section>
+
+            {last ? (
+              <section className="card">
+                <header className="card-head">
+                  <div>
+                    <h2>Plan</h2>
+                    <span className="muted">
+                      {last.plan.actions.length} action{last.plan.actions.length === 1 ? "" : "s"} · last tick {fmtTime(last.at)}
+                    </span>
+                  </div>
+                  <span className="badge">{daemon?.dry_run ? "dry run" : "applying"}</span>
+                </header>
+                {last.plan.actions.length === 0 ? (
+                  <p className="muted">No actions this pass.</p>
+                ) : (
+                  <ul className="actions">
+                    {last.plan.actions.map((action) => (
+                      <li key={`${action.verb}-${action.unit}`}>
+                        <span className={`verb verb-${action.verb}`}>{action.verb}</span>
+                        <span className="mono">{action.unit}</span>
+                        <span className="muted">({action.scope})</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {Object.keys(last.plan.notes).length > 0 ? (
+                  <ul className="notes">
+                    {Object.entries(last.plan.notes).map(([scope, note]) => (
+                      <li key={scope}>
+                        <span className="mono">{scope}</span>: {note}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </section>
+            ) : (
+              <section className="card">
+                <EmptyState icon="spark" title="Waiting for the first reconcile pass">
+                  The daemon is running but has not completed a tick yet. This page refreshes every 5 seconds.
+                </EmptyState>
+              </section>
+            )}
+
+            {scopes.length === 0 ? (
+              <section className="card">
+                <EmptyState icon="config" title="No scopes in the last tick">
+                  Add a scope in Configuration to start managing runners.
+                </EmptyState>
+              </section>
+            ) : (
+              scopes.map((scope) => (
+                <ScopeCard
+                  key={scope.name}
+                  scope={scope}
+                  override={overrides[scope.name]}
+                  onUnit={onUnit}
+                  onScope={onScope}
+                />
+              ))
+            )}
+          </div>
+        ) : null}
+
+        {view === "runners" ? (
+          <div className="view">
+            <CreateRunner scopes={daemon?.scopes ?? []} onCreate={onCreate} />
+            <RunnerTable
+              rows={runners}
+              orphans={orphans}
+              onActivate={onActivate}
+              onDeactivate={onDeactivate}
+              onDiscard={onDiscard}
+            />
+            <Jobs jobs={jobs.slice(0, 5)} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
+          </div>
+        ) : null}
+
+        {view === "jobs" ? (
+          <div className="view">
+            <Jobs jobs={jobs} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
+          </div>
+        ) : null}
+
+        {view === "config" ? (
+          <div className="view">
+            <ConfigEditor />
+            <section className="card">
+              <header className="card-head">
+                <div>
+                  <h2>System actions</h2>
+                  <span className="muted">Mutations are executed by the daemon between passes.</span>
+                </div>
+              </header>
+              <div className="controls">
+                <button className="small" onClick={() => void runControl(() => api.reloadConfig())}>
+                  <Icon name="refresh" size={14} /> Reload config
+                </button>
+                <button className="small ghost" onClick={() => void runControl(() => api.daemonReload())}>
+                  Daemon reload
+                </button>
+              </div>
+            </section>
+          </div>
+        ) : null}
+
+        {view === "logs" ? (
+          <div className="view">
+            <LogsView />
+          </div>
+        ) : null}
+
+        {view === "settings" ? (
+          <div className="view">
+            <section className="card">
+              <header className="card-head">
+                <div>
+                  <h2>Setup</h2>
+                  <span className="muted">First-run choices, editable at any time.</span>
+                </div>
+                <button className="small" onClick={() => setShowWizard(true)}>
+                  <Icon name="spark" size={14} /> Run setup wizard
+                </button>
+              </header>
+              {setup ? (
+                <dl className="settings-grid">
+                  <dt>GitHub host</dt><dd>{setup.gh_host}</dd>
+                  <dt>GitHub account</dt><dd>{setup.gh_account || "not set"}</dd>
+                  <dt>gh config dir</dt><dd>{setup.gh_config_dir || "daemon default"}</dd>
+                  <dt>Listen</dt><dd>{setup.bind.join(", ")}:{setup.port}</dd>
+                  <dt>Runner directory</dt><dd className="mono">{setup.runner_root}</dd>
+                  <dt>Runner user</dt><dd>{setup.runner_user}</dd>
+                  <dt>Runner version</dt><dd>{setup.runner_version || "latest"}</dd>
+                  <dt>Token file</dt><dd className="mono">{setup.token_file}</dd>
+                  <dt>Audit file</dt><dd className="mono">{setup.audit_file}</dd>
+                </dl>
+              ) : (
+                <p className="muted">Loading setup…</p>
+              )}
+            </section>
+
+            <section className="card">
+              <header className="card-head">
+                <div>
+                  <h2>Connection</h2>
+                  <span className="muted">This console and the daemon it drives.</span>
+                </div>
+              </header>
+              <dl className="settings-grid">
+                <dt>Web address</dt>
+                <dd>{status ? `${status.web.bind.join(", ")}:${status.web.port}` : "unknown"}</dd>
+                <dt>Daemon mode</dt><dd>{daemon?.dry_run ? "dry run" : "applying"}</dd>
+                <dt>Poll interval</dt><dd>{daemon?.poll_interval ?? "?"}s</dd>
+                <dt>Global busy cap</dt><dd>{daemon?.global_max_busy ?? "?"}</dd>
+                <dt>Scopes</dt><dd>{daemon?.scopes.length ?? 0}</dd>
+              </dl>
+              <div className="controls">
+                <button className="small ghost" onClick={() => void logout()}>
+                  <Icon name="logout" size={14} /> Sign out
+                </button>
+              </div>
+            </section>
+          </div>
+        ) : null}
+      </main>
+
+      {showWizard && setup ? (
+        <SetupWizard
+          initial={setup}
+          firstRun={!setup.configured}
+          onDone={(saved) => {
+            setShowWizard(false);
+            if (saved) {
+              void loadSetup();
+              void refresh();
+            }
+          }}
+          onClose={() => setShowWizard(false)}
+        />
+      ) : null}
     </div>
   );
 }
