@@ -9,10 +9,12 @@ and audit.
 from __future__ import annotations
 
 import json
+import subprocess
 import urllib.parse
 from dataclasses import dataclass, field
 
 from .. import __version__
+from .. import config, config_write
 from . import audit, gh
 from .auth import SESSION_COOKIE, token_ok
 from .provision import ProvisionError, runner_name_from_unit
@@ -108,6 +110,8 @@ _KNOWN = {
     "/api/runners": {"GET"},
     "/api/budget": {"GET"},
     "/api/audit": {"GET"},
+    "/api/config": {"GET", "PUT"},
+    "/api/logs": {"GET"},
     "/api/system/daemon-reload": {"POST"},
     "/api/config/reload": {"POST"},
 }
@@ -190,6 +194,12 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
         return _control(ctx, "reload_config", client_ip, {})
     if path == "/api/logout":
         return _logout(ctx, kind, sid, client_ip)
+    if path == "/api/config":
+        if method == "GET":
+            return _read_config(ctx)
+        return _write_config(ctx, body, client_ip)
+    if path == "/api/logs":
+        return _logs(query)
     if path == "/api/session":
         csrf = ctx.sessions.csrf_for(sid) if kind == "session" else None
         return json_response(200, {"csrf": csrf, "kind": kind,
@@ -297,6 +307,72 @@ def _gh_accounts(ctx) -> Response:
         ],
         "status": status,
     })
+
+
+def _read_config(ctx) -> Response:
+    path = ctx.config_path
+    if not path:
+        return json_response(503, {"error": "config path unavailable"})
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError as exc:
+        return json_response(500, {"error": f"cannot read config: {exc}"})
+    return json_response(200, {"path": path, "text": text})
+
+
+def _write_config(ctx, body: bytes, client_ip: str) -> Response:
+    path = ctx.config_path
+    if not path:
+        return json_response(503, {"error": "config path unavailable"})
+    data = _json_body(body)
+    if isinstance(data, Response):
+        return data
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return json_response(400, {"error": "text is required"})
+    try:
+        config_write.write_text(path, text)
+    except config.ConfigError as exc:
+        return json_response(400, {"error": str(exc)})
+    except OSError as exc:
+        return json_response(500, {"error": f"cannot write config: {exc}"})
+
+    reload_result = None
+    if ctx.control is not None:
+        try:
+            reload_result = ctx.control("reload_config").result(timeout=20)
+        except Exception as exc:  # noqa: BLE001 - reported to the caller
+            reload_result = {"ok": False, "error": str(exc)}
+    ok = not isinstance(reload_result, dict) or reload_result.get("ok", True)
+    audit.record(ctx.audit_file, "config:write", target=path,
+                 client_ip=client_ip, gh_account=ctx.config.web.gh_account,
+                 result="ok" if ok else "fail", params={"bytes": len(text)})
+    return json_response(200 if ok else 409,
+                         {"ok": bool(ok), "reload": reload_result})
+
+
+def _journal(lines: int) -> str:
+    cp = subprocess.run(
+        ["journalctl", "-u", "huskarl", "--no-pager", "-n", str(lines),
+         "-o", "short-iso"],
+        capture_output=True, text=True, timeout=10, check=False)
+    if cp.returncode != 0:
+        raise RuntimeError((cp.stderr or "journalctl failed").strip())
+    return cp.stdout
+
+
+def _logs(query: str) -> Response:
+    raw = urllib.parse.parse_qs(query).get("lines", ["200"])[0]
+    try:
+        lines = max(1, min(2000, int(raw)))
+    except ValueError:
+        lines = 200
+    try:
+        text = _journal(lines)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+        return json_response(503, {"error": f"log unavailable: {exc}"})
+    return json_response(200, {"text": text, "lines": lines})
 
 
 def _json_body(body: bytes) -> dict | Response:

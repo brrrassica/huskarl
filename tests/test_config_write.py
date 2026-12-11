@@ -73,6 +73,23 @@ def test_write_config_validates_before_replace():
     assert load(path) == cfg
 
 
+def test_write_text_keeps_comments_and_validates():
+    text = "# keep me\n" + CFG
+    path = _write(CFG)
+    config_write.write_text(path, text)
+    with open(path, encoding="utf-8") as fh:
+        assert fh.read().startswith("# keep me")
+    assert os.path.exists(path + ".bak")
+
+    try:
+        config_write.write_text(path, "[huskarl\nbroken")
+        assert False, "expected ConfigError"
+    except ConfigError:
+        pass
+    with open(path, encoding="utf-8") as fh:
+        assert fh.read().startswith("# keep me")
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

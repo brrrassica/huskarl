@@ -217,4 +217,12 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  config: () => request<{ path: string; text: string }>("/api/config"),
+  saveConfig: (text: string) =>
+    request<{ ok: boolean; reload: unknown }>("/api/config", {
+      method: "PUT",
+      body: JSON.stringify({ text }),
+    }),
+  logs: (lines = 200) =>
+    request<{ text: string; lines: number }>(`/api/logs?lines=${lines}`),
 };

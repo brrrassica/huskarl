@@ -123,7 +123,8 @@ class Daemon:
         server = WebServer(self.cfg, snapshot=self.web_snapshot,
                            control=self.submit_command,
                            get_config=lambda: self.cfg,
-                           jobs=self._jobs, runner_ops=self._runner_ops)
+                           jobs=self._jobs, runner_ops=self._runner_ops,
+                           config_path=self._config_path)
         addrs = server.start()
         self._web_server = server
         if addrs:

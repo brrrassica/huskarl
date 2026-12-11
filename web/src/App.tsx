@@ -326,6 +326,99 @@ function Jobs({ jobs, onCancel }: { jobs: Job[]; onCancel: (id: string) => void 
   );
 }
 
+function ConfigEditor() {
+  const [text, setText] = useState("");
+  const [path, setPath] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const result = await api.config();
+      setText(result.text);
+      setPath(result.path);
+      setMessage("");
+    } catch (exc) {
+      setMessage(exc instanceof Error ? exc.message : String(exc));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function save() {
+    if (!window.confirm("Rewrite the live huskarl.toml with this text? A .bak is kept.")) return;
+    setBusy(true);
+    try {
+      const result = await api.saveConfig(text);
+      setMessage(result.ok ? "Saved and reloaded." : "Saved, but reload failed.");
+    } catch (exc) {
+      setMessage(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>Config</h2>
+        <span className="muted mono">{path}</span>
+      </header>
+      <textarea
+        className="config-editor"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        spellCheck={false}
+        rows={18}
+        aria-label="huskarl.toml"
+      />
+      <div className="controls">
+        <button className="small" onClick={() => void save()} disabled={busy || !text.trim()}>
+          {busy ? "Saving…" : "Save & reload"}
+        </button>
+        <button className="small ghost" onClick={() => void load()} disabled={busy}>
+          Revert
+        </button>
+        {message ? <span className="muted">{message}</span> : null}
+      </div>
+    </section>
+  );
+}
+
+function LogsView() {
+  const [text, setText] = useState("");
+  const [error, setError] = useState("");
+
+  const load = useCallback(async () => {
+    try {
+      const result = await api.logs(300);
+      setText(result.text);
+      setError("");
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>Logs</h2>
+        <button className="small ghost" onClick={() => void load()}>
+          Refresh
+        </button>
+      </header>
+      {error ? <p className="error-line">{error}</p> : null}
+      <pre className="log-view">{text || (error ? "" : "No log output.")}</pre>
+    </section>
+  );
+}
+
 function Login({ onLogin }: { onLogin: (token: string) => Promise<void> }) {
   const [token, setToken] = useState("");
   const [error, setError] = useState("");
@@ -601,6 +694,10 @@ export default function App() {
       />
 
       <Jobs jobs={jobs} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
+
+      <ConfigEditor />
+
+      <LogsView />
 
       <section className="card">
         <header className="card-head">

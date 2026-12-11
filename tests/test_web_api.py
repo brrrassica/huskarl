@@ -36,10 +36,11 @@ def _mk_cfg(tmp: str) -> Config:
     return Config(scopes=(scope,), web=web)
 
 
-def _start(tmp: str, snapshot=None, control=None, jobs=None, runner_ops=None):
+def _start(tmp: str, snapshot=None, control=None, jobs=None, runner_ops=None,
+           config_path=None):
     cfg = _mk_cfg(tmp)
     srv = WebServer(cfg, snapshot=snapshot, control=control,
-                    jobs=jobs, runner_ops=runner_ops)
+                    jobs=jobs, runner_ops=runner_ops, config_path=config_path)
     addrs = srv.start()
     assert addrs, "server did not bind"
     host, port = addrs[0]
@@ -465,6 +466,75 @@ def test_deactivate_stops_then_disables():
         assert calls == [("stop_unit", {"unit": unit}),
                          ("disable_unit", {"unit": unit})]
     finally:
+        srv.stop()
+
+
+def test_config_get_and_put():
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "huskarl.toml")
+    base_toml = (
+        "[huskarl]\npoll_interval = 20\n\n"
+        "[[scope]]\nname = \"s\"\nkind = \"repo\"\nrepo = \"o/r\"\n"
+        "runner_units = [\"actions.runner.o-r.a.service\"]\n"
+    )
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(base_toml)
+    cfg, srv, base = _start(tmp, config_path=path)
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    try:
+        status, _, body = _req(base, "GET", "/api/config", headers=auth)
+        assert status == 200
+        assert json.loads(body)["text"].startswith("[huskarl]")
+
+        new = base_toml.replace("poll_interval = 20", "poll_interval = 45")
+        status, _, body = _req(base, "PUT", "/api/config", {"text": new},
+                               headers=auth)
+        assert status == 200
+        assert json.loads(body)["ok"] is True
+        with open(path, encoding="utf-8") as fh:
+            assert "45" in fh.read()
+
+        status, _, _ = _req(base, "PUT", "/api/config", {"text": "broken ["},
+                            headers=auth)
+        assert status == 400
+        with open(path, encoding="utf-8") as fh:
+            assert "45" in fh.read()
+    finally:
+        srv.stop()
+
+
+def test_config_unavailable_without_path():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        status, _, _ = _req(base, "GET", "/api/config",
+                            headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 503
+    finally:
+        srv.stop()
+
+
+def test_logs_endpoint():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    from huskarl.web import api as api_mod
+
+    old = api_mod._journal
+    api_mod._journal = lambda lines: f"last {lines}\n"
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    try:
+        status, _, body = _req(base, "GET", "/api/logs?lines=5", headers=auth)
+        assert status == 200
+        assert json.loads(body)["text"] == "last 5\n"
+
+        def boom(lines):
+            raise RuntimeError("no journal")
+
+        api_mod._journal = boom
+        status, _, _ = _req(base, "GET", "/api/logs", headers=auth)
+        assert status == 503
+    finally:
+        api_mod._journal = old
         srv.stop()
 
 

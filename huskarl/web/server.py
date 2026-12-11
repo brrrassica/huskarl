@@ -34,7 +34,7 @@ class Context:
 
     def __init__(self, get_config, token: str, sessions: SessionStore,
                  limiter: LoginLimiter, snapshot=None, control=None,
-                 jobs=None, runner_ops=None) -> None:
+                 jobs=None, runner_ops=None, config_path=None) -> None:
         self._get_config = get_config
         self.token = token
         self.sessions = sessions
@@ -43,6 +43,7 @@ class Context:
         self.control = control
         self.jobs = jobs
         self.runner_ops = runner_ops
+        self.config_path = config_path
 
     @property
     def config(self) -> Config:
@@ -198,13 +199,15 @@ class WebServer:
     """Owns the listener threads; started/stopped by the daemon."""
 
     def __init__(self, config: Config, snapshot=None, control=None,
-                 get_config=None, jobs=None, runner_ops=None) -> None:
+                 get_config=None, jobs=None, runner_ops=None,
+                 config_path=None) -> None:
         self.config = config
         self._get_config = get_config or (lambda: self.config)
         self.snapshot = snapshot
         self.control = control
         self.jobs = jobs
         self.runner_ops = runner_ops
+        self.config_path = config_path
         self.token = load_or_create_token(config.web.token_file)
         self.sessions = SessionStore()
         self.limiter = LoginLimiter()
@@ -234,7 +237,7 @@ class WebServer:
     def start(self) -> list[tuple[str, int]]:
         ctx = Context(self._get_config, self.token, self.sessions,
                       self.limiter, self.snapshot, self.control,
-                      self.jobs, self.runner_ops)
+                      self.jobs, self.runner_ops, self.config_path)
         port = self.config.web.port
         for addr in self._bind_addrs(self.config.web.bind):
             cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer

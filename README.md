@@ -148,6 +148,8 @@ The dashboard is read-only until you use its controls: unit start/stop/enable/di
 
 Runner lifecycle is managed from the same UI: **create** (register with GitHub, install and configure the runner, write the systemd unit, add it to the scope), **activate/deactivate** (enable/start, or stop/disable while staying registered), and **discard permanently** (deregister, remove the unit and runner files, drop it from the config). Create/discard require an admin-scoped `gh` login for the account named in `[web] gh_account`, a pinned `runner_version`, and root access to the runner directories.
 
+The UI also has a raw TOML **config editor** (validated with `config.load` before the live file is replaced, keeping a `.bak`; a successful save also reloads the daemon config) and a read-only **logs** view tailing `journalctl -u huskarl`. Bind/port changes take effect after a restart.
+
 ## Configuration notes
 
 | Setting | Default (example) | Purpose |

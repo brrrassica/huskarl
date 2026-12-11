@@ -81,13 +81,22 @@ def dumps(cfg: Config) -> str:
 
 def write_config(path: str, cfg: Config) -> None:
     """Write cfg to path atomically, after validating the generated TOML."""
+    write_text(path, dumps(cfg))
+
+
+def write_text(path: str, text: str) -> None:
+    """Validate raw TOML text and atomically replace path with it.
+
+    Keeps the hand-edited file's comments intact (unlike write_config) while
+    still refusing to install anything config.load cannot parse.
+    """
     path = os.path.expanduser(path)
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=parent, prefix=".huskarl-", suffix=".toml")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(dumps(cfg))
+            fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
         load(tmp)  # never replace a live config with something invalid
