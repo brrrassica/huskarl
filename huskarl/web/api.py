@@ -8,6 +8,7 @@ and audit.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import subprocess
 import urllib.parse
@@ -103,7 +104,7 @@ def _auth(ctx, method: str, headers):
 _KNOWN = {
     "/api/logout": {"POST"},
     "/api/session": {"GET"},
-    "/api/setup": {"GET"},
+    "/api/setup": {"GET", "POST"},
     "/api/gh/accounts": {"GET"},
     "/api/status": {"GET"},
     "/api/plan": {"GET"},
@@ -206,6 +207,8 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
                                    "gh_host": ctx.config.web.gh_host,
                                    "gh_account": ctx.config.web.gh_account})
     if path == "/api/setup":
+        if method == "POST":
+            return _save_setup(ctx, body, client_ip)
         return _setup(ctx)
     if path == "/api/gh/accounts":
         return _gh_accounts(ctx)
@@ -294,6 +297,71 @@ def _setup(ctx) -> Response:
         "runner_root": web.runner_root,
         "runner_user": web.runner_user,
         "runner_version": web.runner_version,
+    })
+
+
+_SETUP_TEXT_FIELDS = ("gh_host", "gh_account", "gh_config_dir",
+                      "runner_root", "runner_user", "runner_version")
+
+
+def _save_setup(ctx, body: bytes, client_ip: str) -> Response:
+    """Persist first-run settings from the onboarding wizard."""
+    path = ctx.config_path
+    if not path:
+        return json_response(503, {"error": "config path unavailable"})
+    data = _json_body(body)
+    if isinstance(data, Response):
+        return data
+
+    changes: dict = {}
+    for key in _SETUP_TEXT_FIELDS:
+        if key not in data:
+            continue
+        value = data[key]
+        if not isinstance(value, str):
+            return json_response(400, {"error": f"{key} must be a string"})
+        changes[key] = value.strip()
+    if "bind" in data:
+        bind = data["bind"]
+        if (not isinstance(bind, list) or not bind
+                or not all(isinstance(b, str) and b.strip() for b in bind)):
+            return json_response(400, {"error": "bind must be a non-empty list of addresses"})
+        changes["bind"] = tuple(dict.fromkeys(b.strip() for b in bind))
+    if "port" in data:
+        port = data["port"]
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            return json_response(400, {"error": "port must be between 1 and 65535"})
+        changes["port"] = port
+    if not changes:
+        return json_response(400, {"error": "nothing to update"})
+    for required in ("gh_account", "runner_root", "runner_user"):
+        if required in changes and not changes[required]:
+            return json_response(400, {"error": f"{required} cannot be empty"})
+
+    try:
+        current = config.load(path)
+        new_web = dataclasses.replace(current.web, **changes)
+        config_write.write_config(path, dataclasses.replace(current, web=new_web))
+    except config.ConfigError as exc:
+        return json_response(400, {"error": str(exc)})
+    except OSError as exc:
+        return json_response(500, {"error": f"cannot write config: {exc}"})
+
+    reload_result = None
+    if ctx.control is not None:
+        try:
+            reload_result = ctx.control("reload_config").result(timeout=20)
+        except Exception as exc:  # noqa: BLE001 - reported to the caller
+            reload_result = {"ok": False, "error": str(exc)}
+    ok = not isinstance(reload_result, dict) or reload_result.get("ok", True)
+    audit.record(ctx.audit_file, "setup:save", target=path, client_ip=client_ip,
+                 gh_account=changes.get("gh_account", ctx.config.web.gh_account),
+                 result="ok" if ok else "fail",
+                 params={"keys": sorted(changes)})
+    return json_response(200 if ok else 409, {
+        "ok": bool(ok),
+        "reload": reload_result,
+        "restart_required": "bind" in changes or "port" in changes,
     })
 
 

@@ -13,7 +13,7 @@ import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from huskarl.config import Config, Scope, Web
+from huskarl.config import Config, Scope, Web, load
 from huskarl.web.server import WebServer
 
 
@@ -535,6 +535,41 @@ def test_logs_endpoint():
         assert status == 503
     finally:
         api_mod._journal = old
+        srv.stop()
+
+
+def test_setup_save_updates_config_file():
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "huskarl.toml")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(
+            "[huskarl]\n\n[[scope]]\nname = \"s\"\nkind = \"repo\"\n"
+            "repo = \"o/r\"\nrunner_units = [\"actions.runner.o-r.a.service\"]\n"
+        )
+    cfg, srv, base = _start(tmp, config_path=path)
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    try:
+        status, _, _ = _req(base, "POST", "/api/setup", {
+            "gh_account": "alice",
+            "bind": ["127.0.0.1", "tailscale"],
+            "port": 7000,
+            "runner_root": os.path.join(tmp, "runners"),
+            "runner_user": "runner",
+        }, headers=auth)
+        assert status == 200
+        saved = load(path)
+        assert saved.web.gh_account == "alice"
+        assert saved.web.bind == ("127.0.0.1", "tailscale")
+        assert saved.web.port == 7000
+        assert saved.scopes[0].name == "s"
+
+        status, _, _ = _req(base, "POST", "/api/setup",
+                            {"gh_account": "  "}, headers=auth)
+        assert status == 400
+        status, _, _ = _req(base, "POST", "/api/setup",
+                            {"port": 70000}, headers=auth)
+        assert status == 400
+    finally:
         srv.stop()
 
 
