@@ -291,3 +291,43 @@ button.small {
   flex-wrap: wrap;
   gap: 0.3rem;
 }
+
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+select {
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  padding: 0.45rem 0.6rem;
+  font: inherit;
+  font-size: 0.85rem;
+}
+
+button.danger {
+  background: transparent;
+  color: var(--bad);
+  border: 1px solid var(--bad);
+}
+
+.job-ok {
+  color: var(--good);
+}
+
+.job-error {
+  color: var(--bad);
+}
+
+.job-running,
+.job-pending {
+  color: var(--warn);
+}
+
+.job-cancelled {
+  color: var(--muted);
+}

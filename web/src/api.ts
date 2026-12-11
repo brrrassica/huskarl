@@ -31,6 +31,22 @@ export type ControlResult = {
   [key: string]: unknown;
 };
 
+export type Job = {
+  id: string;
+  kind: string;
+  status: "pending" | "running" | "ok" | "error" | "cancelled";
+  progress: string[];
+  result: unknown;
+  error: string;
+  created: number;
+  finished: number | null;
+};
+
+export type JobAccepted = {
+  status: string;
+  job: Job;
+};
+
 export type Plan = {
   actions: { verb: string; unit: string; scope: string }[];
   want: Record<string, number>;
@@ -172,6 +188,32 @@ export const api = {
     request<ControlResult>("/api/config/reload", { method: "POST", body: "{}" }),
   daemonReload: () =>
     request<ControlResult>("/api/system/daemon-reload", {
+      method: "POST",
+      body: "{}",
+    }),
+  createRunner: (scope: string, name: string, labels: string[]) =>
+    request<JobAccepted>("/api/runners", {
+      method: "POST",
+      body: JSON.stringify({ scope, name, labels }),
+    }),
+  activateRunner: (unit: string, scope: string, labels: string[] = []) =>
+    request<JobAccepted>(`/api/runners/${encodeURIComponent(unit)}/activate`, {
+      method: "POST",
+      body: JSON.stringify({ scope, labels }),
+    }),
+  deactivateRunner: (unit: string) =>
+    request<ControlResult>(`/api/runners/${encodeURIComponent(unit)}/deactivate`, {
+      method: "POST",
+      body: "{}",
+    }),
+  discardRunner: (unit: string, confirm: string) =>
+    request<JobAccepted>(
+      `/api/runners/${encodeURIComponent(unit)}?confirm=${encodeURIComponent(confirm)}`,
+      { method: "DELETE" },
+    ),
+  jobs: () => request<{ jobs: Job[] }>("/api/jobs"),
+  cancelJob: (id: string) =>
+    request<{ ok: boolean }>(`/api/jobs/${encodeURIComponent(id)}/cancel`, {
       method: "POST",
       body: "{}",
     }),

@@ -43,6 +43,8 @@ class Daemon:
         self._commands: queue.Queue[Command] = queue.Queue()
         self._overrides: dict[str, dict] = {}
         self._reload_requested = False
+        self._jobs = None
+        self._runner_ops = None
 
         # Validate the config against reality once at startup. A typo here
         # would otherwise leave a scope permanently under-provisioned.
@@ -107,10 +109,21 @@ class Daemon:
     def start_web(self) -> None:
         if not self._web_enabled or self._web_server is not None:
             return
+        from .web.jobs import JobRegistry
+        from .web.provision import RunnerOps
         from .web.server import WebServer
 
+        self._jobs = JobRegistry()
+        self._runner_ops = RunnerOps(
+            get_config=lambda: self.cfg,
+            config_path=self._config_path,
+            control=self.submit_command,
+            jobs=self._jobs,
+        )
         server = WebServer(self.cfg, snapshot=self.web_snapshot,
-                           control=self.submit_command)
+                           control=self.submit_command,
+                           get_config=lambda: self.cfg,
+                           jobs=self._jobs, runner_ops=self._runner_ops)
         addrs = server.start()
         self._web_server = server
         if addrs:
@@ -122,6 +135,10 @@ class Daemon:
         if server is not None:
             server.stop()
             log.info("web UI stopped")
+        jobs, self._jobs = self._jobs, None
+        if jobs is not None:
+            jobs.shutdown()
+        self._runner_ops = None
 
     def web_snapshot(self) -> dict:
         """Read-only view of the governor for the web API.

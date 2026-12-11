@@ -26,18 +26,35 @@ _MAX_BODY = 1 << 20
 
 
 class Context:
-    """Per-server request context shared by all handler threads."""
+    """Per-server request context shared by all handler threads.
 
-    def __init__(self, config: Config, token: str, sessions: SessionStore,
-                 limiter: LoginLimiter, snapshot=None, control=None) -> None:
-        self.config = config
+    Config is read through a getter because the daemon can reload huskarl.toml
+    while the server is running.
+    """
+
+    def __init__(self, get_config, token: str, sessions: SessionStore,
+                 limiter: LoginLimiter, snapshot=None, control=None,
+                 jobs=None, runner_ops=None) -> None:
+        self._get_config = get_config
         self.token = token
         self.sessions = sessions
         self.limiter = limiter
         self.snapshot = snapshot
         self.control = control
-        self.audit_file = config.web.audit_file
-        self.gh_config_dir = config.web.gh_config_dir or None
+        self.jobs = jobs
+        self.runner_ops = runner_ops
+
+    @property
+    def config(self) -> Config:
+        return self._get_config()
+
+    @property
+    def audit_file(self) -> str:
+        return self.config.web.audit_file
+
+    @property
+    def gh_config_dir(self) -> str | None:
+        return self.config.web.gh_config_dir or None
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -180,10 +197,14 @@ def _tailscale_ip() -> str | None:
 class WebServer:
     """Owns the listener threads; started/stopped by the daemon."""
 
-    def __init__(self, config: Config, snapshot=None, control=None) -> None:
+    def __init__(self, config: Config, snapshot=None, control=None,
+                 get_config=None, jobs=None, runner_ops=None) -> None:
         self.config = config
+        self._get_config = get_config or (lambda: self.config)
         self.snapshot = snapshot
         self.control = control
+        self.jobs = jobs
+        self.runner_ops = runner_ops
         self.token = load_or_create_token(config.web.token_file)
         self.sessions = SessionStore()
         self.limiter = LoginLimiter()
@@ -211,8 +232,9 @@ class WebServer:
         return out
 
     def start(self) -> list[tuple[str, int]]:
-        ctx = Context(self.config, self.token, self.sessions,
-                      self.limiter, self.snapshot, self.control)
+        ctx = Context(self._get_config, self.token, self.sessions,
+                      self.limiter, self.snapshot, self.control,
+                      self.jobs, self.runner_ops)
         port = self.config.web.port
         for addr in self._bind_addrs(self.config.web.bind):
             cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer

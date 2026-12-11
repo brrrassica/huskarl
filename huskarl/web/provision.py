@@ -1,0 +1,439 @@
+"""Runner provisioning, activation, and permanent removal.
+
+Long operations run as background jobs (see jobs.py). GitHub registration is
+delegated to the gh CLI, and every systemd mutation that huskarl's governor
+also owns goes through the daemon's control queue. File-level work (download,
+extract, config.sh, svc.sh) happens in the job thread.
+"""
+
+from __future__ import annotations
+
+import os
+import platform
+import pwd
+import re
+import shutil
+import subprocess
+import tarfile
+import urllib.request
+from dataclasses import dataclass, replace
+
+from .. import config_write, log, units
+from ..config import Config, Scope
+from . import gh
+from .jobs import Job, JobRegistry
+
+RUNNER_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+LABEL_RE = re.compile(r"^[A-Za-z0-9._ -]{1,64}$")
+_UNIT_SUFFIX = ".service"
+
+
+class ProvisionError(Exception):
+    """A runner lifecycle step failed, with a user-facing message."""
+
+
+@dataclass(frozen=True)
+class RunnerSpec:
+    scope: str
+    name: str
+    labels: tuple[str, ...] = ()
+
+
+# -- small, individually testable steps --------------------------------------
+def scope_target(scope: Scope) -> tuple[str, str, str]:
+    """(API path, unit-name scope, registration URL) for a repo or org scope.
+
+    Org scopes do not store an org name, so it is inferred from watch_repos;
+    an ambiguous owner list is an error rather than a guess.
+    """
+    if scope.repo:
+        return (f"repos/{scope.repo}", scope.repo.replace("/", "-"),
+                f"https://github.com/{scope.repo}")
+    owners = {repo.split("/", 1)[0] for repo in scope.watch_repos if "/" in repo}
+    if len(owners) != 1:
+        raise ProvisionError(
+            f"scope {scope.name!r}: cannot infer the org for registration "
+            f"(watch_repos owners: {sorted(owners) or 'none'})")
+    owner = owners.pop()
+    return f"orgs/{owner}", owner, f"https://github.com/{owner}"
+
+
+def unit_name(scope: Scope, runner_name: str) -> str:
+    _, unit_scope, _ = scope_target(scope)
+    return f"actions.runner.{unit_scope}.{runner_name}{_UNIT_SUFFIX}"
+
+
+def runner_name_from_unit(unit: str) -> str:
+    stem = unit[:-len(_UNIT_SUFFIX)] if unit.endswith(_UNIT_SUFFIX) else unit
+    parts = stem.split(".")
+    return parts[-1] if parts else ""
+
+
+def install_path(cfg: Config, scope: Scope, runner_name: str) -> str:
+    return os.path.join(cfg.web.runner_root, scope.name, runner_name)
+
+
+def runner_url(version: str) -> str:
+    arch = {"x86_64": "x64", "amd64": "x64",
+            "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
+    if arch is None:
+        raise ProvisionError(f"unsupported architecture: {platform.machine()}")
+    return (f"https://github.com/actions/runner/releases/download/v{version}/"
+            f"actions-runner-linux-{arch}-{version}.tar.gz")
+
+
+def clean_labels(labels) -> tuple[str, ...]:
+    out: list[str] = []
+    for label in labels or ():
+        label = str(label).strip()
+        if not LABEL_RE.match(label):
+            raise ProvisionError(f"invalid runner label: {label!r}")
+        if label not in out:
+            out.append(label)
+    return tuple(out)
+
+
+def _run(argv: list[str], cwd: str | None = None, timeout: float = 600.0,
+         env: dict | None = None) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
+                              timeout=timeout, check=False, env=env)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        # Never echo the full argv: config.sh carries a registration token.
+        raise ProvisionError(f"{os.path.basename(argv[0])} failed: {exc}") from exc
+
+
+def _systemctl(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
+    return _run(["systemctl", *args], timeout=timeout)
+
+
+def _download(url: str, dest: str) -> None:
+    with urllib.request.urlopen(url, timeout=120) as resp, open(dest, "wb") as fh:
+        shutil.copyfileobj(resp, fh)
+
+
+def _fetch_text(url: str) -> str:
+    with urllib.request.urlopen(url, timeout=30) as resp:
+        return resp.read().decode("utf-8", "replace")
+
+
+def _sha256(path: str) -> str:
+    import hashlib
+
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _verify_checksum(tar_path: str, url: str) -> None:
+    try:
+        text = _fetch_text(url + ".sha256")
+    except Exception:
+        log.warn(f"runner checksum unavailable for {os.path.basename(url)}; "
+                 "continuing without verification")
+        return
+    expected = text.split()[0].strip().lower() if text.split() else ""
+    if not expected:
+        log.warn("runner checksum file was empty; continuing without verification")
+        return
+    actual = _sha256(tar_path)
+    if actual != expected:
+        raise ProvisionError("runner tarball checksum mismatch")
+
+
+def _safe_extract(tar_path: str, dest: str) -> None:
+    with tarfile.open(tar_path, "r:gz") as archive:
+        for member in archive.getmembers():
+            name = member.name
+            if os.path.isabs(name) or name == ".." or name.startswith("../") or "/../" in name:
+                raise ProvisionError(f"unsafe path in runner archive: {name!r}")
+        try:
+            archive.extractall(dest, filter="data")
+        except TypeError:  # Python 3.11 has no filter parameter
+            archive.extractall(dest)
+
+
+def _chown_tree(path: str, user: str) -> None:
+    try:
+        entry = pwd.getpwnam(user)
+    except KeyError as exc:
+        raise ProvisionError(f"runner user {user!r} does not exist") from exc
+    for root, dirs, files in os.walk(path):
+        for name in dirs + files:
+            os.chown(os.path.join(root, name), entry.pw_uid, entry.pw_gid)
+    os.chown(path, entry.pw_uid, entry.pw_gid)
+
+
+def _redact(text: str | None, secret: str) -> str:
+    text = (text or "").strip()
+    if secret and text:
+        text = text.replace(secret, "<redacted>")
+    return text[:500]
+
+
+def with_unit(cfg: Config, scope_name: str, unit: str, add: bool) -> Config:
+    scopes = []
+    for scope in cfg.scopes:
+        if scope.name == scope_name:
+            current = list(scope.runner_units)
+            if add:
+                if unit not in current:
+                    current.append(unit)
+            else:
+                current = [u for u in current if u != unit]
+            scope = replace(scope, runner_units=tuple(current))
+        scopes.append(scope)
+    return replace(cfg, scopes=tuple(scopes))
+
+
+class RunnerOps:
+    """Job-submitting facade used by the web API."""
+
+    def __init__(self, get_config, config_path: str | None, control,
+                 jobs: JobRegistry) -> None:
+        self._get_config = get_config
+        self._config_path = config_path
+        self._control = control
+        self._jobs = jobs
+
+    def create(self, scope: str, name: str, labels=()) -> Job:
+        labels = clean_labels(labels)
+        return self._jobs.submit(
+            "create",
+            lambda progress, cancelled: self._create(scope, name, labels,
+                                                    progress, cancelled))
+
+    def activate(self, scope: str, name: str, labels=()) -> Job:
+        labels = clean_labels(labels)
+        return self._jobs.submit(
+            "activate",
+            lambda progress, cancelled: self._activate(scope, name, labels,
+                                                       progress, cancelled))
+
+    def discard(self, unit: str, confirm: str) -> Job:
+        return self._jobs.submit(
+            "discard",
+            lambda progress, cancelled: self._discard(unit, confirm,
+                                                      progress, cancelled))
+
+    # -- control plumbing ---------------------------------------------------
+    def _control_wait(self, kind: str, timeout: float = 180.0, **params):
+        if self._control is None:
+            raise ProvisionError("daemon control is unavailable")
+        future = self._control(kind, **params)
+        try:
+            result = future.result(timeout=timeout)
+        except TimeoutError:
+            raise ProvisionError(f"{kind} timed out") from None
+        if isinstance(result, dict) and result.get("ok") is False:
+            raise ProvisionError(result.get("error") or f"{kind} failed")
+        return result
+
+    def _write_config(self, cfg: Config) -> None:
+        if not self._config_path:
+            raise ProvisionError("config path is unknown; start huskarl with -c")
+        config_write.write_config(self._config_path, cfg)
+
+    @staticmethod
+    def _check_cancel(cancelled) -> None:
+        if cancelled():
+            raise ProvisionError("cancelled")
+
+    # -- provisioning -------------------------------------------------------
+    def _ensure_tarball(self, cfg: Config, progress) -> str:
+        version = cfg.web.runner_version
+        if not version:
+            raise ProvisionError("web.runner_version is not configured")
+        url = runner_url(version)
+        cache = os.path.join(cfg.web.runner_root, ".cache")
+        os.makedirs(cache, exist_ok=True)
+        dest = os.path.join(cache, os.path.basename(url))
+        if os.path.isfile(dest):
+            return dest
+        progress(f"downloading {url}")
+        partial = dest + ".part"
+        _download(url, partial)
+        _verify_checksum(partial, url)
+        os.replace(partial, dest)
+        return dest
+
+    def _create(self, scope_name: str, name: str, labels: tuple[str, ...],
+                progress, cancelled) -> dict:
+        cfg = self._get_config()
+        try:
+            scope = cfg.scope_by_name(scope_name)
+        except KeyError:
+            raise ProvisionError(f"unknown scope: {scope_name!r}") from None
+        if not RUNNER_NAME_RE.match(name):
+            raise ProvisionError(
+                "runner name may contain only letters, digits, '.', '_' and '-' (max 64)")
+        api_path, _, url = scope_target(scope)
+        unit = unit_name(scope, name)
+        if any(unit in s.runner_units for s in cfg.scopes):
+            raise ProvisionError(f"{unit} is already configured")
+        dest = install_path(cfg, scope, name)
+        if os.path.exists(dest):
+            raise ProvisionError(f"install path already exists: {dest}")
+
+        progress(f"resolving registration token for {url}")
+        token = gh.registration_token(api_path, host=cfg.web.gh_host,
+                                      config_dir=cfg.web.gh_config_dir or None)
+        created = False
+        registered = False
+        config_updated = False
+        try:
+            self._check_cancel(cancelled)
+            tarball = self._ensure_tarball(cfg, progress)
+            self._check_cancel(cancelled)
+
+            progress(f"installing runner into {dest}")
+            os.makedirs(dest)
+            created = True
+            _safe_extract(tarball, dest)
+            _chown_tree(dest, cfg.web.runner_user)
+
+            self._check_cancel(cancelled)
+            progress("configuring runner")
+            argv = ["./config.sh", "--unattended", "--replace",
+                    "--url", url, "--token", token, "--name", name,
+                    "--work", "_work"]
+            if labels:
+                argv += ["--labels", ",".join(labels)]
+            cp = _run(argv, cwd=dest, timeout=300)
+            if cp.returncode != 0:
+                raise ProvisionError(
+                    "config.sh failed: " + _redact(cp.stderr or cp.stdout, token))
+            registered = True
+
+            self._check_cancel(cancelled)
+            progress("installing systemd service")
+            cp = _run(["./svc.sh", "install", cfg.web.runner_user],
+                      cwd=dest, timeout=120)
+            if cp.returncode != 0:
+                raise ProvisionError(
+                    "svc.sh install failed: " + _redact(cp.stderr or cp.stdout, token))
+            _systemctl("daemon-reload")
+            _systemctl("disable", unit)
+
+            progress("adding unit to huskarl config")
+            self._write_config(with_unit(cfg, scope.name, unit, add=True))
+            config_updated = True
+            self._control_wait("reload_config")
+            progress("starting runner")
+            self._control_wait("start_unit", unit=unit)
+        except Exception:
+            if config_updated:
+                try:
+                    self._write_config(cfg)  # restore the pre-create inventory
+                except Exception:  # best effort; the original error matters more
+                    pass
+            if registered:
+                try:
+                    self._deregister(cfg, scope, name, api_path)
+                except Exception:  # best effort; the original error matters more
+                    pass
+            if created:
+                shutil.rmtree(dest, ignore_errors=True)
+            raise
+        progress("runner ready")
+        return {"ok": True, "unit": unit, "path": dest}
+
+    def _deregister(self, cfg: Config, scope: Scope, name: str,
+                    api_path: str) -> None:
+        dest = install_path(cfg, scope, name)
+        token = ""
+        try:
+            token = gh.removal_token(api_path, host=cfg.web.gh_host,
+                                     config_dir=cfg.web.gh_config_dir or None)
+        except gh.GhError as exc:
+            log.warn(f"cannot get removal token: {exc}")
+
+        removed = False
+        if token and os.path.isfile(os.path.join(dest, "config.sh")):
+            cp = _run(["./config.sh", "remove", "--token", token],
+                      cwd=dest, timeout=120)
+            removed = cp.returncode == 0
+            if not removed:
+                log.warn("config.sh remove failed: "
+                         + _redact(cp.stderr or cp.stdout, token))
+        if not removed:
+            runner_id = gh.find_runner_id(api_path, name, host=cfg.web.gh_host,
+                                          config_dir=cfg.web.gh_config_dir or None)
+            if runner_id is not None:
+                gh.delete_runner(api_path, runner_id, host=cfg.web.gh_host,
+                                 config_dir=cfg.web.gh_config_dir or None)
+
+    # -- activation ---------------------------------------------------------
+    def _activate(self, scope_name: str, name: str, labels: tuple[str, ...],
+                  progress, cancelled) -> dict:
+        cfg = self._get_config()
+        try:
+            scope = cfg.scope_by_name(scope_name)
+        except KeyError:
+            raise ProvisionError(f"unknown scope: {scope_name!r}") from None
+        unit = unit_name(scope, name)
+        if unit not in set(units.list_runner_units()):
+            progress("runner is not installed; provisioning it")
+            return self._create(scope_name, name, labels, progress, cancelled)
+
+        if unit not in scope.runner_units:
+            progress("adopting installed unit into the scope config")
+            self._write_config(with_unit(cfg, scope.name, unit, add=True))
+            self._control_wait("reload_config")
+
+        self._check_cancel(cancelled)
+        progress("enabling and starting runner")
+        self._control_wait("enable_unit", unit=unit)
+        self._control_wait("start_unit", unit=unit)
+        return {"ok": True, "unit": unit, "activated": True}
+
+    # -- discard ------------------------------------------------------------
+    def _discard(self, unit: str, confirm: str, progress, cancelled) -> dict:
+        cfg = self._get_config()
+        owner = next((s for s in cfg.scopes if unit in s.runner_units), None)
+        if owner is None:
+            raise ProvisionError("unit is not in the huskarl config")
+        name = runner_name_from_unit(unit)
+        if not name or confirm != name:
+            raise ProvisionError("confirmation must exactly match the runner name")
+        if len(owner.runner_units) <= 1:
+            raise ProvisionError(
+                "cannot discard the last runner of a scope; remove the scope "
+                "from the config instead")
+        api_path, _, _ = scope_target(owner)
+        if units.is_busy(unit):
+            raise ProvisionError("runner is busy; refusing to discard")
+
+        progress("stopping and disabling unit")
+        self._control_wait("stop_unit", unit=unit)
+        self._control_wait("disable_unit", unit=unit)
+        self._check_cancel(cancelled)
+
+        progress("deregistering from GitHub")
+        self._deregister(cfg, owner, name, api_path)
+
+        progress("removing systemd unit")
+        fragment = _systemctl(
+            "show", unit, "-p", "FragmentPath", "--value").stdout.strip()
+        if (fragment and os.path.basename(fragment) == unit
+                and os.path.realpath(fragment).startswith("/etc/systemd/system/")):
+            try:
+                os.remove(fragment)
+            except OSError as exc:
+                log.warn(f"cannot remove {fragment}: {exc}")
+        self._control_wait("daemon_reload")
+
+        progress("removing runner files")
+        dest = install_path(cfg, owner, name)
+        root = os.path.realpath(cfg.web.runner_root)
+        target = os.path.realpath(dest)
+        if target.startswith(root + os.sep) and os.path.isdir(target):
+            shutil.rmtree(target)
+
+        progress("updating config")
+        self._write_config(with_unit(cfg, owner.name, unit, add=False))
+        self._control_wait("reload_config")
+        progress("runner discarded")
+        return {"ok": True, "unit": unit, "discarded": True}

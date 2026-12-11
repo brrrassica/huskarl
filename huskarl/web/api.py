@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from .. import __version__
 from . import audit, gh
 from .auth import SESSION_COOKIE, token_ok
+from .provision import ProvisionError, runner_name_from_unit
 
 
 @dataclass
@@ -131,6 +132,35 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
     if isinstance(auth, Response):
         return auth
     kind, sid = auth
+
+    if path == "/api/runners" and method == "POST":
+        return _create_runner(ctx, body, client_ip)
+    if path.startswith("/api/runners/") and method == "POST":
+        parts = path.split("/")
+        if len(parts) == 5:
+            unit = urllib.parse.unquote(parts[3])
+            if parts[4] == "activate":
+                return _activate_runner(ctx, unit, body, client_ip)
+            if parts[4] == "deactivate":
+                return _deactivate_runner(ctx, unit, client_ip)
+    if path.startswith("/api/runners/") and method == "DELETE":
+        parts = path.split("/")
+        if len(parts) == 4:
+            unit = urllib.parse.unquote(parts[3])
+            confirm = urllib.parse.parse_qs(query).get("confirm", [""])[0]
+            return _discard_runner(ctx, unit, confirm, client_ip)
+    if path == "/api/jobs" and method == "GET":
+        return json_response(200, {"jobs": ctx.jobs.list() if ctx.jobs else []})
+    if path.startswith("/api/jobs/"):
+        parts = path.split("/")
+        if len(parts) == 4 and method == "GET":
+            job = ctx.jobs.get(parts[3]) if ctx.jobs else None
+            if job is None:
+                return json_response(404, {"error": "unknown job"})
+            return json_response(200, {"job": job})
+        if len(parts) == 5 and parts[4] == "cancel" and method == "POST":
+            ok = ctx.jobs.cancel(parts[3]) if ctx.jobs else False
+            return json_response(200 if ok else 404, {"ok": ok})
 
     if path.startswith("/api/units/") and method == "POST":
         parts = path.split("/")
@@ -305,6 +335,86 @@ def _control(ctx, kind: str, client_ip: str, params: dict) -> Response:
                  gh_account=ctx.config.web.gh_account, params=params)
     payload = result if isinstance(result, dict) else {"ok": ok}
     return json_response(200 if ok else 409, payload)
+
+
+def _jobs_unavailable() -> Response:
+    return json_response(503, {"error": "job runner unavailable"})
+
+
+def _job_accepted(job) -> Response:
+    return json_response(202, {"status": "accepted", "job": job.snapshot()})
+
+
+def _audit_job(ctx, action: str, target: str, client_ip: str, params: dict) -> None:
+    audit.record(ctx.audit_file, action, target=target, client_ip=client_ip,
+                 gh_account=ctx.config.web.gh_account, params=params)
+
+
+def _create_runner(ctx, body: bytes, client_ip: str) -> Response:
+    if ctx.runner_ops is None:
+        return _jobs_unavailable()
+    data = _json_body(body)
+    if isinstance(data, Response):
+        return data
+    scope = data.get("scope")
+    name = data.get("name")
+    labels = data.get("labels") or []
+    if not isinstance(scope, str) or not scope:
+        return json_response(400, {"error": "scope is required"})
+    if not isinstance(name, str) or not name:
+        return json_response(400, {"error": "name is required"})
+    if not isinstance(labels, list):
+        return json_response(400, {"error": "labels must be a list"})
+    try:
+        job = ctx.runner_ops.create(scope, name, labels)
+    except ProvisionError as exc:
+        return json_response(400, {"error": str(exc)})
+    _audit_job(ctx, "job:create", name, client_ip,
+               {"scope": scope, "labels": labels})
+    return _job_accepted(job)
+
+
+def _activate_runner(ctx, unit: str, body: bytes, client_ip: str) -> Response:
+    if ctx.runner_ops is None:
+        return _jobs_unavailable()
+    data = _json_body(body)
+    if isinstance(data, Response):
+        return data
+    scope = data.get("scope")
+    if not scope:
+        scope = next((s.name for s in ctx.config.scopes
+                      if unit in s.runner_units), None)
+    if not isinstance(scope, str) or not scope:
+        return json_response(400, {"error": "scope is required for an unconfigured unit"})
+    labels = data.get("labels") or []
+    if not isinstance(labels, list):
+        return json_response(400, {"error": "labels must be a list"})
+    name = runner_name_from_unit(unit)
+    if not name:
+        return json_response(400, {"error": "cannot derive runner name from unit"})
+    try:
+        job = ctx.runner_ops.activate(scope, name, labels)
+    except ProvisionError as exc:
+        return json_response(400, {"error": str(exc)})
+    _audit_job(ctx, "job:activate", unit, client_ip, {"scope": scope})
+    return _job_accepted(job)
+
+
+def _deactivate_runner(ctx, unit: str, client_ip: str) -> Response:
+    stopped = _control(ctx, "stop_unit", client_ip, {"unit": unit})
+    if stopped.status != 200:
+        return stopped
+    return _control(ctx, "disable_unit", client_ip, {"unit": unit})
+
+
+def _discard_runner(ctx, unit: str, confirm: str, client_ip: str) -> Response:
+    if ctx.runner_ops is None:
+        return _jobs_unavailable()
+    if not confirm:
+        return json_response(400, {"error": "confirm=<runner name> is required"})
+    job = ctx.runner_ops.discard(unit, confirm)
+    _audit_job(ctx, "job:discard", unit, client_ip, {"confirm": confirm})
+    return _job_accepted(job)
 
 
 def _last_tick(ctx) -> dict:

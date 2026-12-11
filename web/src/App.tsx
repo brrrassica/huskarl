@@ -4,8 +4,10 @@ import {
   api,
   ApiError,
   setCsrf,
+  type Job,
   type Override,
   type RunnerRow,
+  type ScopeConfig,
   type ScopeSnap,
   type StatusResponse,
 } from "./api";
@@ -24,6 +26,12 @@ function fmtDuration(seconds: number): string {
 function fmtTime(epoch: number | null | undefined): string {
   if (!epoch) return "never";
   return new Date(epoch * 1000).toLocaleTimeString();
+}
+
+function runnerName(unit: string): string {
+  const stem = unit.endsWith(".service") ? unit.slice(0, -".service".length) : unit;
+  const parts = stem.split(".");
+  return parts[parts.length - 1] ?? "";
 }
 
 function Metric({ label, value, hint }: { label: string; value: string; hint?: string }) {
@@ -149,7 +157,19 @@ function ScopeCard({
   );
 }
 
-function RunnerTable({ rows, orphans }: { rows: RunnerRow[]; orphans: string[] }) {
+function RunnerTable({
+  rows,
+  orphans,
+  onActivate,
+  onDeactivate,
+  onDiscard,
+}: {
+  rows: RunnerRow[];
+  orphans: string[];
+  onActivate: (row: RunnerRow) => void;
+  onDeactivate: (row: RunnerRow) => void;
+  onDiscard: (row: RunnerRow) => void;
+}) {
   return (
     <section className="card">
       <header className="card-head">
@@ -165,6 +185,7 @@ function RunnerTable({ rows, orphans }: { rows: RunnerRow[]; orphans: string[] }
             <th>state</th>
             <th>up</th>
             <th>busy</th>
+            <th>lifecycle</th>
           </tr>
         </thead>
         <tbody>
@@ -176,6 +197,17 @@ function RunnerTable({ rows, orphans }: { rows: RunnerRow[]; orphans: string[] }
               <td className="mono">{row.state.join("/")}</td>
               <td>{row.running ? "yes" : "no"}</td>
               <td>{row.busy ? "yes" : "no"}</td>
+              <td className="row-actions">
+                <button className="small" onClick={() => onActivate(row)}>
+                  Activate
+                </button>
+                <button className="small ghost" onClick={() => onDeactivate(row)}>
+                  Deactivate
+                </button>
+                <button className="small danger" onClick={() => onDiscard(row)}>
+                  Discard
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -185,6 +217,111 @@ function RunnerTable({ rows, orphans }: { rows: RunnerRow[]; orphans: string[] }
           Orphaned installed units (not in config): <span className="mono">{orphans.join(", ")}</span>
         </p>
       ) : null}
+    </section>
+  );
+}
+
+function CreateRunner({
+  scopes,
+  onCreate,
+}: {
+  scopes: ScopeConfig[];
+  onCreate: (scope: string, name: string, labels: string[]) => void;
+}) {
+  const [scope, setScope] = useState(scopes[0]?.name ?? "");
+  const [name, setName] = useState("");
+  const [labels, setLabels] = useState("");
+
+  useEffect(() => {
+    if (!scope && scopes[0]) setScope(scopes[0].name);
+  }, [scopes, scope]);
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const parsed = labels
+      .split(",")
+      .map((label) => label.trim())
+      .filter(Boolean);
+    onCreate(scope, name.trim(), parsed);
+    setName("");
+  }
+
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>Create runner</h2>
+        <span className="muted">registers with GitHub and installs a systemd unit</span>
+      </header>
+      <form className="inline-form" onSubmit={submit}>
+        <select value={scope} onChange={(event) => setScope(event.target.value)} aria-label="Scope">
+          {scopes.map((entry) => (
+            <option key={entry.name} value={entry.name}>
+              {entry.name}
+            </option>
+          ))}
+        </select>
+        <input
+          value={name}
+          onChange={(event) => setName(event.target.value)}
+          placeholder="runner name"
+          pattern="[A-Za-z0-9._\-]+"
+          maxLength={64}
+          required
+          aria-label="Runner name"
+        />
+        <input
+          value={labels}
+          onChange={(event) => setLabels(event.target.value)}
+          placeholder="labels (comma separated)"
+          aria-label="Runner labels"
+        />
+        <button type="submit" disabled={!scope || !name.trim()}>
+          Create
+        </button>
+      </form>
+    </section>
+  );
+}
+
+function Jobs({ jobs, onCancel }: { jobs: Job[]; onCancel: (id: string) => void }) {
+  if (jobs.length === 0) return null;
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h2>Jobs</h2>
+        <span className="muted">provisioning and discard run one at a time</span>
+      </header>
+      <table>
+        <thead>
+          <tr>
+            <th>kind</th>
+            <th>status</th>
+            <th>progress</th>
+            <th>actions</th>
+          </tr>
+        </thead>
+        <tbody>
+          {jobs.map((job) => {
+            const latest = job.progress[job.progress.length - 1] ?? "";
+            return (
+              <tr key={job.id}>
+                <td>{job.kind}</td>
+                <td className={`job-${job.status}`}>{job.status}</td>
+                <td className="muted">
+                  {job.error || latest || (job.status === "ok" ? "done" : "")}
+                </td>
+                <td className="row-actions">
+                  {job.status === "pending" || job.status === "running" ? (
+                    <button className="small ghost" onClick={() => onCancel(job.id)}>
+                      Cancel
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
     </section>
   );
 }
@@ -237,6 +374,7 @@ export default function App() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [runners, setRunners] = useState<RunnerRow[]>([]);
   const [orphans, setOrphans] = useState<string[]>([]);
+  const [jobs, setJobs] = useState<Job[]>([]);
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now() / 1000);
 
@@ -255,10 +393,15 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [nextStatus, nextRunners] = await Promise.all([api.status(), api.runners()]);
+      const [nextStatus, nextRunners, nextJobs] = await Promise.all([
+        api.status(),
+        api.runners(),
+        api.jobs(),
+      ]);
       setStatus(nextStatus);
       setRunners(nextRunners.configured);
       setOrphans(nextRunners.orphans);
+      setJobs(nextJobs.jobs);
       setError("");
     } catch (exc) {
       if (exc instanceof ApiError && exc.status === 401) {
@@ -296,6 +439,7 @@ export default function App() {
     setStatus(null);
     setRunners([]);
     setOrphans([]);
+    setJobs([]);
   }
 
   async function runControl(fn: () => Promise<unknown>) {
@@ -314,6 +458,28 @@ export default function App() {
 
   function onScope(scope: string, action: ScopeAction, body?: Record<string, unknown>) {
     void runControl(() => api.controlScope(scope, action, body));
+  }
+
+  function onCreate(scope: string, name: string, labels: string[]) {
+    void runControl(() => api.createRunner(scope, name, labels));
+  }
+
+  function onActivate(row: RunnerRow) {
+    void runControl(() => api.activateRunner(row.unit, row.scope));
+  }
+
+  function onDeactivate(row: RunnerRow) {
+    if (!window.confirm(`Stop and disable ${row.unit}? It stays registered.`)) return;
+    void runControl(() => api.deactivateRunner(row.unit));
+  }
+
+  function onDiscard(row: RunnerRow) {
+    const name = runnerName(row.unit);
+    const typed = window.prompt(
+      `This permanently deregisters and deletes runner "${name}".\nType the runner name to confirm:`,
+    );
+    if (typed !== name) return;
+    void runControl(() => api.discardRunner(row.unit, typed));
   }
 
   if (checking) {
@@ -424,7 +590,17 @@ export default function App() {
         />
       ))}
 
-      <RunnerTable rows={runners} orphans={orphans} />
+      <CreateRunner scopes={daemon?.scopes ?? []} onCreate={onCreate} />
+
+      <RunnerTable
+        rows={runners}
+        orphans={orphans}
+        onActivate={onActivate}
+        onDeactivate={onDeactivate}
+        onDiscard={onDiscard}
+      />
+
+      <Jobs jobs={jobs} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
 
       <section className="card">
         <header className="card-head">

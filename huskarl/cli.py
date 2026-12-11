@@ -92,7 +92,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     log.set_level(cfg.log_level)
     daemon = Daemon(cfg, build_poller(cfg), dry_run=args.dry_run,
                     web=True if args.web else None,
-                    config_path=args.config)
+                    config_path=config_mod.resolve_path(args.config))
     return daemon.run_forever()
 
 

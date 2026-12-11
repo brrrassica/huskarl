@@ -148,7 +148,55 @@ def api_json(args: list[str], host: str = "github.com",
     if cp.returncode != 0:
         msg = (cp.stderr or cp.stdout or "").strip()
         raise GhError(f"gh api failed: {msg[:500]}")
+    text = (cp.stdout or "").strip()
+    if not text:
+        return None  # e.g. a 204 from DELETE
     try:
-        return json.loads(cp.stdout)
+        return json.loads(text)
     except json.JSONDecodeError as exc:
         raise GhError("gh api returned invalid JSON") from exc
+
+
+def _token(scope_path: str, kind: str, host: str, config_dir: str | None) -> str:
+    data = api_json(["-X", "POST", f"{scope_path}/actions/runners/{kind}-token"],
+                    host=host, config_dir=config_dir)
+    value = data.get("token") if isinstance(data, dict) else None
+    if not value:
+        raise GhError(f"GitHub returned no {kind} token")
+    return value
+
+
+def registration_token(scope_path: str, host: str = "github.com",
+                       config_dir: str | None = None) -> str:
+    """Short-lived token to register a new self-hosted runner."""
+    return _token(scope_path, "registration", host, config_dir)
+
+
+def removal_token(scope_path: str, host: str = "github.com",
+                  config_dir: str | None = None) -> str:
+    """Short-lived token to remove a self-hosted runner."""
+    return _token(scope_path, "remove", host, config_dir)
+
+
+def list_runners(scope_path: str, host: str = "github.com",
+                 config_dir: str | None = None) -> list[dict]:
+    data = api_json([f"{scope_path}/actions/runners?per_page=100"],
+                    host=host, config_dir=config_dir)
+    runners = data.get("runners") if isinstance(data, dict) else None
+    if not isinstance(runners, list):
+        return []
+    return [r for r in runners if isinstance(r, dict)]
+
+
+def find_runner_id(scope_path: str, name: str, host: str = "github.com",
+                   config_dir: str | None = None) -> int | None:
+    for runner in list_runners(scope_path, host, config_dir):
+        if runner.get("name") == name and isinstance(runner.get("id"), int):
+            return runner["id"]
+    return None
+
+
+def delete_runner(scope_path: str, runner_id: int, host: str = "github.com",
+                  config_dir: str | None = None) -> None:
+    api_json(["-X", "DELETE", f"{scope_path}/actions/runners/{runner_id}"],
+             host=host, config_dir=config_dir)

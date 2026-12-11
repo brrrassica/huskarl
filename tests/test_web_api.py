@@ -36,9 +36,10 @@ def _mk_cfg(tmp: str) -> Config:
     return Config(scopes=(scope,), web=web)
 
 
-def _start(tmp: str, snapshot=None, control=None):
+def _start(tmp: str, snapshot=None, control=None, jobs=None, runner_ops=None):
     cfg = _mk_cfg(tmp)
-    srv = WebServer(cfg, snapshot=snapshot, control=control)
+    srv = WebServer(cfg, snapshot=snapshot, control=control,
+                    jobs=jobs, runner_ops=runner_ops)
     addrs = srv.start()
     assert addrs, "server did not bind"
     host, port = addrs[0]
@@ -333,6 +334,136 @@ def test_control_unavailable_without_daemon():
                                headers={"Authorization": f"Bearer {_token(cfg)}"})
         assert status == 503
         assert "unavailable" in json.loads(body)["error"]
+    finally:
+        srv.stop()
+
+
+class _FakeJob:
+    def __init__(self, kind):
+        self.kind = kind
+
+    def snapshot(self):
+        return {"id": "j1", "kind": self.kind, "status": "pending", "progress": []}
+
+
+class _FakeRunnerOps:
+    def __init__(self):
+        self.calls = []
+
+    def create(self, scope, name, labels):
+        self.calls.append(("create", scope, name, labels))
+        return _FakeJob("create")
+
+    def activate(self, scope, name, labels):
+        self.calls.append(("activate", scope, name, labels))
+        return _FakeJob("activate")
+
+    def discard(self, unit, confirm):
+        self.calls.append(("discard", unit, confirm))
+        return _FakeJob("discard")
+
+
+class _FakeJobs:
+    def list(self):
+        return [{"id": "j1"}]
+
+    def get(self, jid):
+        return {"id": jid} if jid == "j1" else None
+
+    def cancel(self, jid):
+        return jid == "j1"
+
+
+def test_runner_job_routes():
+    tmp = tempfile.mkdtemp()
+    ops = _FakeRunnerOps()
+    cfg, srv, base = _start(tmp, control=_fake_control([]), jobs=_FakeJobs(),
+                           runner_ops=ops)
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    unit = "actions.runner.owner-repo.runner.service"
+    try:
+        status, _, body = _req(base, "POST", "/api/runners",
+                               {"scope": "s", "name": "runner", "labels": ["linux"]},
+                               headers=auth)
+        assert status == 202
+        assert json.loads(body)["job"]["kind"] == "create"
+
+        status, _, _ = _req(base, "POST", f"/api/runners/{unit}/activate",
+                            {"scope": "s"}, headers=auth)
+        assert status == 202
+
+        status, _, _ = _req(base, "DELETE", f"/api/runners/{unit}?confirm=runner",
+                            headers=auth)
+        assert status == 202
+
+        assert ops.calls == [
+            ("create", "s", "runner", ["linux"]),
+            ("activate", "s", "runner", []),
+            ("discard", unit, "runner"),
+        ]
+    finally:
+        srv.stop()
+
+
+def test_discard_requires_confirmation():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp, jobs=_FakeJobs(), runner_ops=_FakeRunnerOps())
+    try:
+        status, _, _ = _req(
+            base, "DELETE", "/api/runners/actions.runner.owner-repo.runner.service",
+            headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 400
+    finally:
+        srv.stop()
+
+
+def test_runner_jobs_unavailable_without_ops():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        status, _, _ = _req(base, "POST", "/api/runners",
+                            {"scope": "s", "name": "r"},
+                            headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 503
+    finally:
+        srv.stop()
+
+
+def test_jobs_routes():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp, jobs=_FakeJobs())
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    try:
+        status, _, body = _req(base, "GET", "/api/jobs", headers=auth)
+        assert status == 200
+        assert json.loads(body)["jobs"] == [{"id": "j1"}]
+
+        status, _, body = _req(base, "GET", "/api/jobs/j1", headers=auth)
+        assert status == 200
+        assert json.loads(body)["job"]["id"] == "j1"
+
+        status, _, _ = _req(base, "GET", "/api/jobs/nope", headers=auth)
+        assert status == 404
+
+        status, _, _ = _req(base, "POST", "/api/jobs/j1/cancel", {}, headers=auth)
+        assert status == 200
+        status, _, _ = _req(base, "POST", "/api/jobs/nope/cancel", {}, headers=auth)
+        assert status == 404
+    finally:
+        srv.stop()
+
+
+def test_deactivate_stops_then_disables():
+    tmp = tempfile.mkdtemp()
+    calls: list[tuple[str, dict]] = []
+    cfg, srv, base = _start(tmp, control=_fake_control(calls))
+    unit = "actions.runner.owner-repo.runner.service"
+    try:
+        status, _, _ = _req(base, "POST", f"/api/runners/{unit}/deactivate", {},
+                            headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 200
+        assert calls == [("stop_unit", {"unit": unit}),
+                         ("disable_unit", {"unit": unit})]
     finally:
         srv.stop()
 

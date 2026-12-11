@@ -164,21 +164,22 @@ def _web(top: Any, nested: Any) -> Web:
     )
 
 
+def resolve_path(path: str | None = None) -> str:
+    """The config file to use, expanding ~ and falling back to defaults."""
+    if path is not None:
+        return os.path.expanduser(path)
+    for candidate in DEFAULT_CONFIG_PATHS:
+        if os.path.exists(candidate):
+            return candidate
+    raise ConfigError(
+        "no config found; looked in: " + ", ".join(DEFAULT_CONFIG_PATHS)
+    )
+
+
 def load(path: str | None = None) -> Config:
     """Load and validate configuration. Raises ConfigError on any problem."""
-    if path is None:
-        for candidate in DEFAULT_CONFIG_PATHS:
-            if os.path.exists(candidate):
-                path = candidate
-                break
-        else:
-            raise ConfigError(
-                "no config found; looked in: " + ", ".join(DEFAULT_CONFIG_PATHS)
-            )
-
-    # Expand ~ like the default paths above so `--config ~/huskarl.toml`
-    # works the same regardless of shell expansion.
-    path = os.path.expanduser(path)
+    # Expand ~ so `--config ~/huskarl.toml` works regardless of shell expansion.
+    path = resolve_path(path)
     try:
         with open(path, "rb") as fh:
             doc = tomllib.load(fh)

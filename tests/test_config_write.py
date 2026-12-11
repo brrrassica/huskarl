@@ -1,0 +1,90 @@
+"""TOML round-trip and atomic rewrite of huskarl.toml."""
+
+from __future__ import annotations
+
+import dataclasses
+import os
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from huskarl import config_write
+from huskarl.config import ConfigError, load
+
+CFG = """
+[huskarl]
+poll_interval = 30
+idle_per_scope = 0
+warm_per_active_scope = 2
+global_max_busy = 4
+
+[web]
+enabled = true
+bind = ["127.0.0.1", "tailscale"]
+port = 7000
+gh_account = "alice"
+runner_version = "2.1.0"
+
+[[scope]]
+name = "s1"
+kind = "repo"
+repo = "o/r"
+runner_units = ["actions.runner.o-r.a.service"]
+
+[[scope]]
+name = "s2"
+kind = "org"
+watch_repos = ["o/x"]
+runner_units = ["actions.runner.o.b.service"]
+"""
+
+
+def _write(text: str) -> str:
+    path = os.path.join(tempfile.mkdtemp(), "huskarl.toml")
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
+
+def test_dumps_round_trips_through_load():
+    cfg = load(_write(CFG))
+    again = load(_write(config_write.dumps(cfg)))
+    assert again == cfg
+
+
+def test_write_config_backs_up_and_replaces():
+    path = _write(CFG)
+    cfg = load(path)
+    config_write.write_config(path, cfg)
+    assert os.path.exists(path + ".bak")
+    assert load(path) == cfg
+
+
+def test_write_config_validates_before_replace():
+    path = _write(CFG)
+    cfg = load(path)
+    bad = dataclasses.replace(cfg, scopes=cfg.scopes + (cfg.scopes[0],))
+    try:
+        config_write.write_config(path, bad)
+        assert False, "expected ConfigError"
+    except ConfigError:
+        pass
+    assert load(path) == cfg
+
+
+if __name__ == "__main__":
+    failed = 0
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            try:
+                fn()
+                print(f"PASS {name}")
+            except AssertionError as exc:
+                failed += 1
+                print(f"FAIL {name}: {exc}")
+            except Exception as exc:
+                failed += 1
+                print(f"FAIL {name}: {type(exc).__name__}: {exc}")
+    print(f"\n{'FAILED' if failed else 'ALL PASS'} ({failed} failures)")
+    raise SystemExit(1 if failed else 0)

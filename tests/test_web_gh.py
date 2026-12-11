@@ -104,6 +104,39 @@ def test_api_json_parses_output_and_reports_failure():
         os.environ["PATH"] = old_path
 
 
+def test_registration_and_removal_tokens():
+    bindir = _fake_gh("echo '{\"token\": \"T\"}'\n")
+    old_path = os.environ["PATH"]
+    os.environ["PATH"] = bindir + os.pathsep + old_path
+    try:
+        assert gh.registration_token("repos/o/r") == "T"
+        assert gh.removal_token("orgs/o") == "T"
+    finally:
+        os.environ["PATH"] = old_path
+
+
+def test_list_find_and_delete_runner():
+    bindir = _fake_gh("echo '{\"runners\": [{\"id\": 7, \"name\": \"r1\"}]}'\n")
+    old_path = os.environ["PATH"]
+    os.environ["PATH"] = bindir + os.pathsep + old_path
+    try:
+        assert gh.list_runners("repos/o/r")[0]["name"] == "r1"
+        assert gh.find_runner_id("repos/o/r", "r1") == 7
+        assert gh.find_runner_id("repos/o/r", "missing") is None
+    finally:
+        os.environ["PATH"] = old_path
+
+
+def test_delete_runner_handles_empty_response():
+    bindir = _fake_gh("exit 0\n")
+    old_path = os.environ["PATH"]
+    os.environ["PATH"] = bindir + os.pathsep + old_path
+    try:
+        assert gh.delete_runner("repos/o/r", 7) is None
+    finally:
+        os.environ["PATH"] = old_path
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

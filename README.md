@@ -146,6 +146,8 @@ It binds to `127.0.0.1` by default; add your LAN address or `"tailscale"` to `we
 
 The dashboard is read-only until you use its controls: unit start/stop/enable/disable, scope pause/pin/drain, and config reload. The web layer never touches systemd itself; it queues commands that the daemon executes between reconcile passes, and every action is written to the audit log.
 
+Runner lifecycle is managed from the same UI: **create** (register with GitHub, install and configure the runner, write the systemd unit, add it to the scope), **activate/deactivate** (enable/start, or stop/disable while staying registered), and **discard permanently** (deregister, remove the unit and runner files, drop it from the config). Create/discard require an admin-scoped `gh` login for the account named in `[web] gh_account`, a pinned `runner_version`, and root access to the runner directories.
+
 ## Configuration notes
 
 | Setting | Default (example) | Purpose |
