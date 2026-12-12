@@ -220,11 +220,13 @@ class Daemon:
         disk = mem.disk_usage()
         runner = mem.runner_process_usage()
         if now - self._runner_disk_at >= self.cfg.poll_interval:
+            all_units = [u for s in self.cfg.scopes for u in s.runner_units]
+            workdirs = units.unit_workdirs(all_units)
             roots = []
             for scope in self.cfg.scopes:
                 for unit in scope.runner_units:
                     name = unit[:-len(".service")].split(".")[-1]
-                    roots.append(os.path.join(
+                    roots.append(workdirs.get(unit) or os.path.join(
                         self.cfg.web.runner_root, scope.name, name))
             self._runner_disk_mib = mem.tree_usage_mib(roots)
             self._runner_disk_at = now

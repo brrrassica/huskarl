@@ -379,6 +379,19 @@ def test_comm_returns_none_on_invalid_utf8(monkeypatch=None):
             mp.undo()
 
 
+def test_unit_workdirs_parses_systemctl_blocks(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    out = ("Id=a.service\nWorkingDirectory=/srv/a\n\n"
+           "Id=b.service\nWorkingDirectory=/srv/b\n\n")
+    try:
+        mp.setattr(units, "_run", lambda *a, **k: CP(stdout=out))
+        assert units.unit_workdirs(["a.service", "b.service"]) == {
+            "a.service": "/srv/a", "b.service": "/srv/b"}
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

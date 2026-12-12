@@ -87,6 +87,37 @@ def is_ready(state: tuple[str, str]) -> bool:
     return state[0] == "active" and state[1] in _READY_SUBSTATES
 
 
+def unit_workdirs(units: list[str]) -> dict[str, str]:
+    """unit -> WorkingDirectory in one systemctl call (empty when unknown).
+
+    Runner installs are not always laid out under ``runner_root``; the unit's
+    working directory is where the runner's own files actually live.
+    """
+    if not units:
+        return {}
+    try:
+        cp = _run(["systemctl", "show", *units,
+                   "--property=Id,WorkingDirectory", "--no-pager"], timeout=40)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        log.warn(f"systemctl show (workdir) failed: {exc}")
+        return {}
+    out: dict[str, str] = {}
+    cur: dict[str, str] = {}
+    for line in cp.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            if cur.get("Id"):
+                out[cur["Id"]] = cur.get("WorkingDirectory", "")
+            cur = {}
+            continue
+        if "=" in line:
+            k, _, v = line.partition("=")
+            cur[k] = v
+    if cur.get("Id"):
+        out[cur["Id"]] = cur.get("WorkingDirectory", "")
+    return out
+
+
 class MainPIDUnknown(RuntimeError):
     """A MainPID probe failed; the caller must not assume the unit is idle."""
 

@@ -63,6 +63,7 @@ def _patch_common(mp, scope):
     mp.setattr(units, "list_runner_units", lambda: list(scope.runner_units))
     mp.setattr(units, "is_busy", lambda u: False)
     mp.setattr(units, "is_ready", lambda st: st[0] == "active" and st[1] == "running")
+    mp.setattr(units, "unit_workdirs", lambda us: {})
     mp.setattr(mem, "available_mib", lambda: 20000)
 
 
