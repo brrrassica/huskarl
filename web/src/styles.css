@@ -416,16 +416,9 @@ code {
 
 .metrics {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 0.72fr)) repeat(3, minmax(0, 1fr));
+  /* Eight equal cards in one row on desktop. */
+  grid-template-columns: repeat(8, minmax(0, 1fr));
   gap: 0.75rem;
-}
-
-.metric.compact {
-  padding: 0.7rem 0.8rem;
-}
-
-.metric.compact .metric-value {
-  font-size: 1.35rem;
 }
 
 .metric {
@@ -483,19 +476,25 @@ code {
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
+  min-width: 0;
 }
 
 .metric-label {
   color: var(--muted);
-  font-size: 0.72rem;
+  font-size: 0.66rem;
   text-transform: uppercase;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.05em;
   font-weight: 600;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .metric-icon {
   color: var(--accent);
   opacity: 0.8;
+  flex: none;
 }
 
 .metric-tools {
@@ -503,6 +502,7 @@ code {
   align-items: center;
   gap: 0.35rem;
   margin-left: auto;
+  flex: none;
 }
 
 .metric-action {
@@ -522,22 +522,63 @@ code {
 }
 
 .metric-value {
-  font-size: 1.55rem;
+  font-size: 1.4rem;
   font-weight: 650;
   margin-top: 0.3rem;
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .metric-hint {
   color: var(--muted);
   font-size: 0.73rem;
   margin-top: 0.15rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1400px) {
+  /* Keep one row, but tighten the cards so labels and values still fit. */
+  .metrics {
+    gap: 0.5rem;
+  }
+
+  .metric {
+    padding: 0.7rem 0.7rem;
+  }
+
+  .metric-label {
+    font-size: 0.6rem;
+    letter-spacing: 0.03em;
+  }
+
+  .metric-value {
+    font-size: 1.2rem;
+  }
 }
 
 @media (max-width: 1100px) {
+  /* Narrow/mobile: let the cards wrap onto multiple rows. */
   .metrics {
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 0.75rem;
+  }
+
+  .metric {
+    padding: 0.85rem 0.95rem;
+  }
+
+  .metric-label {
+    font-size: 0.72rem;
+    letter-spacing: 0.07em;
+  }
+
+  .metric-value {
+    font-size: 1.55rem;
   }
 }
 

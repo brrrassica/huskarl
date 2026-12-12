@@ -100,7 +100,6 @@ function Metric({
   tip,
   icon,
   action,
-  compact,
 }: {
   label: string;
   value: string;
@@ -108,11 +107,10 @@ function Metric({
   tip?: string;
   icon?: IconName;
   action?: ReactNode;
-  compact?: boolean;
 }) {
   return (
     <div
-      className={`metric${compact ? " compact" : ""}`}
+      className="metric"
       data-tip={tip || undefined}
       tabIndex={tip ? 0 : undefined}
     >
@@ -920,7 +918,6 @@ export default function App() {
                 hint={`${totals.running === 0 ? "none running · " : ""}cap ${cap}`}
                 tip={planTip}
                 icon="runners"
-                compact
               />
               <Metric
                 label="Busy"
@@ -928,7 +925,6 @@ export default function App() {
                 hint={totals.busy === 0 ? "No busy runners" : undefined}
                 tip={`Runners currently executing a job, summed across all scopes.${totals.busy === 0 ? "\nNo busy runners." : ""}`}
                 icon="spark"
-                compact
               />
               <Metric
                 label="Queued"
@@ -936,7 +932,6 @@ export default function App() {
                 hint={totals.queued === 0 ? "None queued" : undefined}
                 tip={`Jobs waiting for a free runner across every watched repo.${totals.queued === 0 ? "\nNone queued." : ""}`}
                 icon="jobs"
-                compact
               />
               <Metric
                 label="In progress"
@@ -944,7 +939,6 @@ export default function App() {
                 hint={totals.inProgress === 0 ? "None in progress" : undefined}
                 tip={`Jobs currently running across every watched repo.${totals.inProgress === 0 ? "\nNone in progress." : ""}`}
                 icon="jobs"
-                compact
               />
               <Metric
                 label="GitHub API budget"
@@ -953,7 +947,6 @@ export default function App() {
                 tip={`GitHub API requests left in the current rate-limit window.${
                   budget ? `\n${budget.remaining} of ${budget.limit} remaining.` : "\nWaiting for the first tick."
                 }`}
-                icon="shield"
                 action={
                   <button
                     className={`icon-btn metric-action${budgetBusy ? " spinning" : ""}`}
