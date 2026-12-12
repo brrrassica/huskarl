@@ -74,6 +74,8 @@ export type ScopeConfig = {
 export type DaemonSnapshot = {
   dry_run: boolean;
   poll_interval: number;
+  github_poll_interval: number;
+  ui_tick_interval: number;
   global_max_busy: number;
   idle_per_scope: number;
   warm_per_active_scope: number;
@@ -209,6 +211,8 @@ export const api = {
   status: () => request<StatusResponse>("/api/status"),
   runners: () => request<RunnersResponse>("/api/runners"),
   budget: () => request<BudgetResponse>("/api/budget"),
+  refreshBudget: () =>
+    request<BudgetResponse>("/api/budget/refresh", { method: "POST", body: "{}" }),
   controlUnit: (unit: string, action: "start" | "stop" | "enable" | "disable") =>
     request<ControlResult>(`/api/units/${encodeURIComponent(unit)}/${action}`, {
       method: "POST",

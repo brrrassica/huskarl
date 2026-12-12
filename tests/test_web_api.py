@@ -37,10 +37,11 @@ def _mk_cfg(tmp: str) -> Config:
 
 
 def _start(tmp: str, snapshot=None, control=None, jobs=None, runner_ops=None,
-           config_path=None):
+           config_path=None, budget_refresh=None):
     cfg = _mk_cfg(tmp)
     srv = WebServer(cfg, snapshot=snapshot, control=control,
-                    jobs=jobs, runner_ops=runner_ops, config_path=config_path)
+                    jobs=jobs, runner_ops=runner_ops, config_path=config_path,
+                    budget_refresh=budget_refresh)
     addrs = srv.start()
     assert addrs, "server did not bind"
     host, port = addrs[0]
@@ -265,6 +266,36 @@ def test_budget_endpoint_serves_last_budget():
         data = json.loads(body)
         assert status == 200
         assert (data["remaining"], data["limit"]) == (4000, 5000)
+    finally:
+        srv.stop()
+
+
+def test_budget_refresh_endpoint_returns_live_value():
+    tmp = tempfile.mkdtemp()
+    calls = []
+
+    def refresh():
+        calls.append(1)
+        return {"remaining": 1234, "limit": 5000, "at": 99.0}
+
+    cfg, srv, base = _start(tmp, budget_refresh=refresh)
+    try:
+        status, _, body = _req(base, "POST", "/api/budget/refresh", body={},
+                               headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 200
+        assert json.loads(body) == {"remaining": 1234, "limit": 5000, "at": 99.0}
+        assert calls == [1]
+    finally:
+        srv.stop()
+
+
+def test_budget_refresh_endpoint_unavailable_without_callback():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        status, _, _ = _req(base, "POST", "/api/budget/refresh", body={},
+                            headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 503
     finally:
         srv.stop()
 

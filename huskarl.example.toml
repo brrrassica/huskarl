@@ -1,5 +1,6 @@
 [huskarl]
-# Poll interval for the GitHub API, seconds.
+# Legacy poll interval, seconds. GitHub polling is fixed at 60 s in 0.1.0;
+# this key is accepted for compatibility but no longer paces API calls.
 poll_interval = 20
 
 # Runners kept alive per scope when that scope has NO queued/running work.
@@ -71,10 +72,10 @@ runner_units = ["actions.runner.acabtech.opencode-sam.service"]
 # repo whose jobs it might pick up. The org-level runs endpoint needs org read
 # scope, hence an explicit list.
 #
-# API BUDGET: cost is 2 requests per repo per poll_interval. This list is 6
-# repos = 12 requests/20s = ~2160/hr, inside the 5000/hr authenticated limit.
-# Adding repos here raises that cost linearly -- do the arithmetic before
-# growing the list, or raise poll_interval.
+# API BUDGET: cost is 2 requests per repo per poll, and polls run at most
+# once a minute (fixed in 0.1.0). This list is 6 repos = 12 requests/min =
+# ~720/hr, inside the 5000/hr authenticated limit. Adding repos here raises
+# that cost linearly -- do the arithmetic before growing the list.
 #
 # Do not list repos that have their own dedicated [[scope]] below: overlapping
 # watch_repos double-count queue demand and double poll cost.

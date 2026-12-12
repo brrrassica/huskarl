@@ -17,12 +17,18 @@ class FakePoller:
         self._q = queued
         self._r = in_progress
         self._err = err
+        self.calls = 0
 
     def snapshot(self, scope):
+        self.calls += 1
         return self._q, self._r, self._err
 
     def budget(self):
         return 5000, 5000
+
+    def refresh_budget(self):
+        self.calls += 1
+        return 4000, 5000
 
 
 def mk_scope(name="s", n=3):
@@ -153,6 +159,8 @@ def test_poll_error_reanchors_quiet_clock(monkeypatch=None):
         # Recovery tick shortly after: grace must restart from re-anchor.
         poller._err = ""
         clock["t"] = 210.0
+        # Advance past the GitHub poll throttle so the recovery is observed.
+        dm._github_polled_at = 0.0
         plan2 = dm.tick(apply=True)
         assert plan2.stops == []  # only 10s quiet since recovery anchor, not 200s
     finally:
@@ -351,6 +359,49 @@ runner_units = ["actions.runner.o-{name}.x.service"]
         result = future.result()
         assert result["ok"] is True
         assert dm.cfg.scopes[0].name == "b"
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_github_polls_are_throttled(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    dm = daemon.Daemon(mk_cfg(scope), FakePoller(queued=1))
+    _patch_common(mp, scope)
+    mp.setattr(units, "unit_states",
+               lambda us: {u: ("active", "running") for u in us})
+    clock = {"t": 1000.0}
+    mp.setattr(daemon.time, "monotonic", lambda: clock["t"])
+    mp.setattr(daemon.time, "time", lambda: 1000000.0)
+    try:
+        dm.tick(apply=False)
+        assert dm._poll_cache, "first pass must poll GitHub"
+        polls = dm.poller.calls
+        clock["t"] += 5
+        dm.tick(apply=False)
+        assert dm.poller.calls == polls  # cached between GitHub polls
+        clock["t"] += daemon.GITHUB_POLL_SECONDS
+        dm.tick(apply=False)
+        assert dm.poller.calls > polls
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_refresh_budget_publishes_value(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    dm = daemon.Daemon(mk_cfg(scope), FakePoller())
+    _patch_common(mp, scope)
+    mp.setattr(units, "unit_states",
+               lambda us: {u: ("active", "running") for u in us})
+    try:
+        dm.tick(apply=False)
+        result = dm.refresh_budget()
+        assert (result["remaining"], result["limit"]) == (4000, 5000)
+        assert dm.web_snapshot()["last_tick"]["budget"] == {
+            "remaining": 4000, "limit": 5000}
     finally:
         if hasattr(mp, "undo"):
             mp.undo()

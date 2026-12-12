@@ -197,6 +197,16 @@ class Poller:
         """
         return self._rate_remaining, self._rate_limit
 
+    def refresh_budget(self) -> tuple[int, int]:
+        """Ask GitHub for the current rate limit and return (remaining, limit).
+
+        ``GET /rate_limit`` does not count against the REST quota. Raises
+        GitHubError when the request fails, so callers can report the error
+        instead of showing a stale value as if it were fresh.
+        """
+        self._get("rate_limit")
+        return self._rate_remaining, self._rate_limit
+
     def token_ok(self) -> bool:
         try:
             self._get("rate_limit")

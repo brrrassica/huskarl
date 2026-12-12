@@ -220,6 +220,7 @@ code {
 .nav-item {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 0.65rem;
   width: 100%;
   padding: 0.5rem 0.65rem;
@@ -486,6 +487,29 @@ code {
 .metric-icon {
   color: var(--accent);
   opacity: 0.8;
+}
+
+.metric-tools {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-left: auto;
+}
+
+.metric-action {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+}
+
+.metric-action.spinning svg {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .metric-value {

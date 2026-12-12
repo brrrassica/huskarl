@@ -35,7 +35,8 @@ class Context:
 
     def __init__(self, get_config, token: str, sessions: SessionStore,
                  limiter: LoginLimiter, snapshot=None, control=None,
-                 jobs=None, runner_ops=None, config_path=None) -> None:
+                 jobs=None, runner_ops=None, config_path=None,
+                 budget_refresh=None) -> None:
         self._get_config = get_config
         self.token = token
         self.sessions = sessions
@@ -45,6 +46,7 @@ class Context:
         self.jobs = jobs
         self.runner_ops = runner_ops
         self.config_path = config_path
+        self.budget_refresh = budget_refresh
 
     @property
     def config(self) -> Config:
@@ -212,7 +214,7 @@ class WebServer:
 
     def __init__(self, config: Config, snapshot=None, control=None,
                  get_config=None, jobs=None, runner_ops=None,
-                 config_path=None) -> None:
+                 config_path=None, budget_refresh=None) -> None:
         self.config = config
         self._get_config = get_config or (lambda: self.config)
         self.snapshot = snapshot
@@ -220,6 +222,7 @@ class WebServer:
         self.jobs = jobs
         self.runner_ops = runner_ops
         self.config_path = config_path
+        self.budget_refresh = budget_refresh
         self.token = load_or_create_token(config.web.token_file)
         self.sessions = SessionStore()
         self.limiter = LoginLimiter()
@@ -256,7 +259,8 @@ class WebServer:
     def start(self) -> list[tuple[str, int]]:
         ctx = Context(self._get_config, self.token, self.sessions,
                       self.limiter, self.snapshot, self.control,
-                      self.jobs, self.runner_ops, self.config_path)
+                      self.jobs, self.runner_ops, self.config_path,
+                      self.budget_refresh)
         port = self.config.web.port
         for addr in self._bind_addrs(self.config.web.bind):
             cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer

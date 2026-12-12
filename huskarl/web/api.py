@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 from .. import __version__
 from .. import config, config_write
+from ..github import GitHubError
 from . import audit, gh
 from .auth import SESSION_COOKIE, token_ok
 from .provision import ProvisionError, runner_name_from_unit
@@ -110,6 +111,7 @@ _KNOWN = {
     "/api/plan": {"GET"},
     "/api/runners": {"GET"},
     "/api/budget": {"GET"},
+    "/api/budget/refresh": {"POST"},
     "/api/audit": {"GET"},
     "/api/config": {"GET", "PUT"},
     "/api/logs": {"GET"},
@@ -237,6 +239,14 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
             "limit": budget.get("limit", 0),
             "at": last.get("at"),
         })
+    if path == "/api/budget/refresh":
+        if ctx.budget_refresh is None:
+            return json_response(503, {"error": "budget refresh unavailable"})
+        try:
+            result = ctx.budget_refresh()
+        except GitHubError as exc:
+            return json_response(502, {"error": str(exc)})
+        return json_response(200, result)
     if path == "/api/audit":
         limit_raw = urllib.parse.parse_qs(query).get("limit", ["100"])[0]
         try:

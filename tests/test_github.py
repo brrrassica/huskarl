@@ -81,6 +81,26 @@ def test_budget_uses_cached_headers_no_extra_request(monkeypatch=None):
             mp.undo()
 
 
+def test_refresh_budget_hits_rate_limit_endpoint(monkeypatch=None):
+    import urllib.request
+    mp = _mp(monkeypatch)
+    try:
+        calls = []
+        def fake_urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            return FakeResp(body=b'{}', headers={"X-RateLimit-Remaining": "123",
+                                                 "X-RateLimit-Limit": "5000"})
+        mp.setattr(urllib.request, "urlopen", fake_urlopen)
+        p = Poller("tok", cache_ttl=0)
+        assert p.budget() == (0, 0)
+        assert p.refresh_budget() == (123, 5000)
+        assert calls and calls[-1].endswith("/rate_limit")
+        assert p.budget() == (123, 5000)
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 def test_negative_cache_prevents_repeated_poll_failures(monkeypatch=None):
     import urllib.request
     mp = _mp(monkeypatch)

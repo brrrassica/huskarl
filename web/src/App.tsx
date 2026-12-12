@@ -94,18 +94,23 @@ function Metric({
   hint,
   tip,
   icon,
+  action,
 }: {
   label: string;
   value: string;
   hint?: string;
   tip?: string;
   icon?: IconName;
+  action?: ReactNode;
 }) {
   return (
     <div className="metric" data-tip={tip || undefined} tabIndex={tip ? 0 : undefined}>
       <div className="metric-top">
         <span className="metric-label">{label}</span>
-        {icon ? <span className="metric-icon"><Icon name={icon} size={16} /></span> : null}
+        <span className="metric-tools">
+          {action}
+          {icon ? <span className="metric-icon"><Icon name={icon} size={16} /></span> : null}
+        </span>
       </div>
       <div className="metric-value">{value}</div>
       {hint ? <div className="metric-hint">{hint}</div> : null}
@@ -616,6 +621,7 @@ export default function App() {
     () => window.localStorage.getItem("huskarl.sidebar") === "collapsed",
   );
   const [drawer, setDrawer] = useState(false);
+  const [budgetBusy, setBudgetBusy] = useState(false);
 
   useEffect(() => {
     api
@@ -704,6 +710,21 @@ export default function App() {
       await refresh();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
+  async function refreshBudget() {
+    setBudgetBusy(true);
+    try {
+      // The endpoint only answers once GitHub has replied, and the daemon has
+      // published that value, so the reload below cannot show a stale number.
+      await api.refreshBudget();
+      await refresh();
+      setError("");
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBudgetBusy(false);
     }
   }
 
@@ -911,13 +932,24 @@ export default function App() {
                 icon="jobs"
               />
               <Metric
-                label="API budget"
+                label="GitHub API budget"
                 value={budget && budget.limit ? `${budget.remaining}/${budget.limit}` : "unknown"}
                 hint={budgetPct !== null ? `${budgetPct}% left` : undefined}
                 tip={`GitHub API requests left in the current rate-limit window.${
                   budget ? `\n${budget.remaining} of ${budget.limit} remaining.` : "\nWaiting for the first tick."
                 }`}
                 icon="shield"
+                action={
+                  <button
+                    className={`icon-btn metric-action${budgetBusy ? " spinning" : ""}`}
+                    onClick={() => void refreshBudget()}
+                    disabled={budgetBusy}
+                    title="Refresh GitHub API budget"
+                    aria-label="Refresh GitHub API budget"
+                  >
+                    <Icon name="refresh" size={13} />
+                  </button>
+                }
               />
               <Metric
                 label="CPU usage"
@@ -1051,7 +1083,8 @@ export default function App() {
                 <dt>Web address</dt>
                 <dd>{status ? `${status.web.bind.join(", ")}:${status.web.port}` : "unknown"}</dd>
                 <dt>Daemon mode</dt><dd>{daemon?.dry_run ? "dry run" : "applying"}</dd>
-                <dt>Poll interval</dt><dd>{daemon?.poll_interval ?? "?"}s</dd>
+                <dt>GitHub poll interval</dt><dd>{daemon?.github_poll_interval ?? "?"}s</dd>
+                <dt>UI refresh</dt><dd>{daemon?.ui_tick_interval ?? "?"}s</dd>
                 <dt>Global busy cap</dt><dd>{daemon?.global_max_busy ?? "?"}</dd>
                 <dt>Scopes</dt><dd>{daemon?.scopes.length ?? 0}</dd>
               </dl>
