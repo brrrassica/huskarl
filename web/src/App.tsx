@@ -92,15 +92,17 @@ function Metric({
   label,
   value,
   hint,
+  tip,
   icon,
 }: {
   label: string;
   value: string;
   hint?: string;
+  tip?: string;
   icon?: IconName;
 }) {
   return (
-    <div className="metric">
+    <div className="metric" data-tip={tip || undefined} tabIndex={tip ? 0 : undefined}>
       <div className="metric-top">
         <span className="metric-label">{label}</span>
         {icon ? <span className="metric-icon"><Icon name={icon} size={16} /></span> : null}
@@ -780,6 +782,19 @@ export default function App() {
   );
   const budget = last?.budget;
   const budgetPct = budget && budget.limit ? Math.round((budget.remaining / budget.limit) * 100) : null;
+  const cap = daemon?.global_max_busy ?? "?";
+  const planTip = last
+    ? [
+        `Sum of running runner units across every scope. Global cap: ${cap}.`,
+        `Last plan at ${fmtTime(last.at)}: ${last.plan.actions.length} action${last.plan.actions.length === 1 ? "" : "s"}.`,
+        Object.keys(last.plan.want).length
+          ? `Wanted runners: ${Object.entries(last.plan.want).map(([scope, n]) => `${scope} ${n}`).join(", ")}.`
+          : "",
+        ...Object.entries(last.plan.notes).map(([scope, note]) => `${scope}: ${note}`),
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "Sum of running runner units across every scope.";
   const activeJobs = jobs.filter((job) => job.status === "pending" || job.status === "running").length;
   const heading = TITLES[view];
 
@@ -867,65 +882,66 @@ export default function App() {
         {view === "overview" ? (
           <div className="view">
             <section className="metrics">
-              <Metric label="Runners up" value={String(totals.running)} hint={`cap ${daemon?.global_max_busy ?? "?"}`} icon="runners" />
-              <Metric label="Busy" value={String(totals.busy)} icon="spark" />
-              <Metric label="Queued" value={String(totals.queued)} icon="jobs" />
-              <Metric label="In progress" value={String(totals.inProgress)} icon="jobs" />
+              <Metric
+                label="Runners up"
+                value={String(totals.running)}
+                hint={`${totals.running === 0 ? "none running · " : ""}cap ${cap}`}
+                tip={planTip}
+                icon="runners"
+              />
+              <Metric
+                label="Busy"
+                value={String(totals.busy)}
+                hint={totals.busy === 0 ? "No busy runners" : undefined}
+                tip={`Runners currently executing a job, summed across all scopes.${totals.busy === 0 ? "\nNo busy runners." : ""}`}
+                icon="spark"
+              />
+              <Metric
+                label="Queued"
+                value={String(totals.queued)}
+                hint={totals.queued === 0 ? "None queued" : undefined}
+                tip={`Jobs waiting for a free runner across every watched repo.${totals.queued === 0 ? "\nNone queued." : ""}`}
+                icon="jobs"
+              />
+              <Metric
+                label="In progress"
+                value={String(totals.inProgress)}
+                hint={totals.inProgress === 0 ? "None in progress" : undefined}
+                tip={`Jobs currently running across every watched repo.${totals.inProgress === 0 ? "\nNone in progress." : ""}`}
+                icon="jobs"
+              />
               <Metric
                 label="API budget"
                 value={budget && budget.limit ? `${budget.remaining}/${budget.limit}` : "unknown"}
                 hint={budgetPct !== null ? `${budgetPct}% left` : undefined}
+                tip={`GitHub API requests left in the current rate-limit window.${
+                  budget ? `\n${budget.remaining} of ${budget.limit} remaining.` : "\nWaiting for the first tick."
+                }`}
                 icon="shield"
+              />
+              <Metric
+                label="CPU usage"
+                value={last?.cpu_usage_pct != null ? `${last.cpu_usage_pct.toFixed(0)}%` : "unknown"}
+                hint="host-wide"
+                tip="Host-wide CPU utilisation since the previous sample, averaged across all cores (from /proc/stat)."
+                icon="spark"
               />
               <Metric
                 label="Mem available"
                 value={last ? `${last.mem_available_mib} MiB` : "unknown"}
                 hint={last?.swap_free_pct != null ? `swap free ${last.swap_free_pct.toFixed(1)}%` : undefined}
+                tip="Host MemAvailable. Huskarl stops scaling a scope up when free memory drops below the configured memory guard."
                 icon="server"
               />
             </section>
 
-            {last ? (
-              <section className="card">
-                <header className="card-head">
-                  <div>
-                    <h2>Plan</h2>
-                    <span className="muted">
-                      {last.plan.actions.length} action{last.plan.actions.length === 1 ? "" : "s"} · last tick {fmtTime(last.at)}
-                    </span>
-                  </div>
-                  <span className="badge">{daemon?.dry_run ? "dry run" : "applying"}</span>
-                </header>
-                {last.plan.actions.length === 0 ? (
-                  <p className="muted">No actions this pass.</p>
-                ) : (
-                  <ul className="actions">
-                    {last.plan.actions.map((action) => (
-                      <li key={`${action.verb}-${action.unit}`}>
-                        <span className={`verb verb-${action.verb}`}>{action.verb}</span>
-                        <span className="mono">{action.unit}</span>
-                        <span className="muted">({action.scope})</span>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                {Object.keys(last.plan.notes).length > 0 ? (
-                  <ul className="notes">
-                    {Object.entries(last.plan.notes).map(([scope, note]) => (
-                      <li key={scope}>
-                        <span className="mono">{scope}</span>: {note}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </section>
-            ) : (
+            {!last ? (
               <section className="card">
                 <EmptyState icon="spark" title="Waiting for the first reconcile pass">
                   The daemon is running but has not completed a tick yet. This page refreshes every 5 seconds.
                 </EmptyState>
               </section>
-            )}
+            ) : null}
 
             {scopes.length === 0 ? (
               <section className="card">

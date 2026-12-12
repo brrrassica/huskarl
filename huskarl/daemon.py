@@ -45,6 +45,8 @@ class Daemon:
         self._reload_requested = False
         self._jobs = None
         self._runner_ops = None
+        # Seed the CPU sampler so the first reconcile pass already has a delta.
+        mem.cpu_usage_pct()
 
         # Validate the config against reality once at startup. A typo here
         # would otherwise leave a scope permanently under-provisioned.
@@ -182,6 +184,7 @@ class Daemon:
             "mono": now,
             "mem_available_mib": mem_available,
             "swap_free_pct": mem.swap_free_pct(),
+            "cpu_usage_pct": mem.cpu_usage_pct(),
             "budget": {"remaining": remaining, "limit": limit},
             "plan": {
                 "actions": [

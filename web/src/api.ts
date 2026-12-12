@@ -57,6 +57,7 @@ export type LastTick = {
   at: number;
   mem_available_mib: number;
   swap_free_pct: number | null;
+  cpu_usage_pct: number | null;
   budget: { remaining: number; limit: number };
   plan: Plan;
   scopes: ScopeSnap[];

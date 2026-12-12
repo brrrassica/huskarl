@@ -356,6 +356,16 @@ runner_units = ["actions.runner.o-{name}.x.service"]
             mp.undo()
 
 
+def test_cpu_usage_pct_samples():
+    mem._cpu_last = None
+    assert mem.cpu_usage_pct() is None  # first call only seeds the baseline
+    total = 0
+    for i in range(300000):
+        total += i
+    pct = mem.cpu_usage_pct()
+    assert pct is None or 0.0 <= pct <= 100.0
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):
