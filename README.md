@@ -154,7 +154,7 @@ The UI also has a raw TOML **config editor** (validated with `config.load` befor
 
 | Setting | Default (example) | Purpose |
 | --- | ---: | --- |
-| `poll_interval` | `20` | Accepted for compatibility; GitHub polling is fixed at 60 s in 0.1.0 |
+| `poll_interval` | `20` | Seconds between GitHub API polls (also paces runner disk scans) |
 | `idle_per_scope` | `1` | Runners kept warm per idle scope |
 | `warm_per_active_scope` | `3` | Target runners per active scope |
 | `global_max_busy` | `12` | Hard ceiling on running listeners fleet-wide |
@@ -174,7 +174,7 @@ The UI also has a raw TOML **config editor** (validated with `config.load` befor
 
 ## API budget
 
-Each GitHub poll costs `2 × len(watch_repos)` requests per scope, and in 0.1.0 polls run at most once per minute (fixed; `poll_interval` no longer paces them). Eight watched repos is ~960 requests/hour against GitHub's 5,000/hour authenticated limit. Adding watched repos increases usage linearly, so trim the watch list if you approach the limit. Meanwhile the web UI and systemd state refresh every 5 seconds, and huskarl warns when the remaining budget gets low.
+Each GitHub poll costs `2 × len(watch_repos)` requests per scope, and polls run once per `poll_interval` seconds. With the shipped example (8 watched repos, 20 s) that is ~2,880 requests/hour against GitHub's 5,000/hour authenticated limit; the production example uses a longer interval to stay well inside it. Adding watched repos increases usage linearly, so raise `poll_interval` or trim the watch list if you approach the limit. Meanwhile the web UI and systemd state refresh every 5 seconds, and huskarl warns when the remaining budget gets low.
 
 ## Testing
 

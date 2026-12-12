@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import os
 import queue
 import signal
 import threading
@@ -17,11 +18,9 @@ from .state import State
 
 # Two cadences on purpose. The web UI and the systemd side of a reconcile pass
 # are cheap, so they refresh every few seconds. GitHub's REST budget is finite
-# and the queue only changes when jobs arrive, so API polling is throttled.
-# Both are fixed in 0.1.0; the ``poll_interval`` config key is retained for
-# compatibility but no longer paces GitHub calls.
+# and the queue only changes when jobs arrive, so API polling follows the
+# configured ``poll_interval`` (and runner disk scans ride the same cadence).
 UI_TICK_SECONDS = 5.0
-GITHUB_POLL_SECONDS = 60.0
 
 
 @dataclass
@@ -58,6 +57,10 @@ class Daemon:
         # poll on the first pass.
         self._github_polled_at = 0.0
         self._poll_cache: dict[str, tuple[int, int, str]] = {}
+        # Runner disk usage is a du-walk, so it rides the GitHub poll cadence
+        # (60 s) instead of the 5 s UI tick; RAM is cheap and sampled per tick.
+        self._runner_disk_mib = 0
+        self._runner_disk_at = 0.0
         # Seed the CPU sampler so the first reconcile pass already has a delta.
         mem.cpu_usage_pct()
 
@@ -93,7 +96,7 @@ class Daemon:
         log.info(
             f"huskarl starting — {len(self.cfg.scopes)} scopes, "
             f"{sum(s.total_runners for s in self.cfg.scopes)} runners, "
-            f"github poll={GITHUB_POLL_SECONDS:.0f}s "
+            f"github poll={self.cfg.poll_interval}s "
             f"tick={UI_TICK_SECONDS:.0f}s dry_run={self.dry_run}"
         )
         failures = 0
@@ -172,7 +175,7 @@ class Daemon:
             "dry_run": self.dry_run,
             "overrides": overrides,
             "poll_interval": self.cfg.poll_interval,
-            "github_poll_interval": GITHUB_POLL_SECONDS,
+            "github_poll_interval": self.cfg.poll_interval,
             "ui_tick_interval": UI_TICK_SECONDS,
             "global_max_busy": self.cfg.global_max_busy,
             "idle_per_scope": self.cfg.idle_per_scope,
@@ -214,12 +217,31 @@ class Daemon:
     def _record_tick(self, now: float, views: list[planner.ScopeView],
                      plan: planner.Plan, mem_available: int) -> None:
         remaining, limit = self.poller.budget()
+        disk = mem.disk_usage()
+        runner = mem.runner_process_usage()
+        if now - self._runner_disk_at >= self.cfg.poll_interval:
+            roots = []
+            for scope in self.cfg.scopes:
+                for unit in scope.runner_units:
+                    name = unit[:-len(".service")].split(".")[-1]
+                    roots.append(os.path.join(
+                        self.cfg.web.runner_root, scope.name, name))
+            self._runner_disk_mib = mem.tree_usage_mib(roots)
+            self._runner_disk_at = now
         snapshot = {
             "at": time.time(),
             "mono": now,
             "mem_available_mib": mem_available,
+            "mem_total_mib": mem.total_mib(),
             "swap_free_pct": mem.swap_free_pct(),
             "cpu_usage_pct": mem.cpu_usage_pct(),
+            "disk_mount": disk["mount"],
+            "disk_total_mib": disk["total_mib"],
+            "disk_available_mib": disk["available_mib"],
+            "disk_free_pct": disk["free_pct"],
+            "runner_rss_mib": runner["rss_mib"],
+            "runner_processes": runner["processes"],
+            "runner_disk_mib": self._runner_disk_mib,
             "budget": {"remaining": remaining, "limit": limit},
             "plan": {
                 "actions": [
@@ -395,10 +417,10 @@ class Daemon:
         # scope flap between target and floor.
         settled = self.state.recently_started(self.cfg.start_settle_seconds)
 
-        # GitHub is polled at most once per GITHUB_POLL_SECONDS; the passes in
-        # between reconcile against the cached counts so the UI stays fresh
-        # without spending REST quota.
-        poll_github = now - self._github_polled_at >= GITHUB_POLL_SECONDS
+        # GitHub is polled at most once per configured poll_interval; the
+        # passes in between reconcile against the cached counts so the UI
+        # stays fresh without spending REST quota.
+        poll_github = now - self._github_polled_at >= self.cfg.poll_interval
 
         views: list[planner.ScopeView] = []
         for scope in self.cfg.scopes:
@@ -475,7 +497,7 @@ class Daemon:
         remaining, limit = self.poller.budget()
         if limit and remaining < limit * 0.15:
             log.warn(f"GitHub API budget low: {remaining}/{limit} remaining — "
-                     f"API polling is capped at {GITHUB_POLL_SECONDS:.0f}s")
+                     f"API polling is capped at {self.cfg.poll_interval}s")
 
     def _log_plan(self, plan: planner.Plan, views: list[planner.ScopeView]) -> None:
         busy_total = sum(len(v.busy_units) for v in views)

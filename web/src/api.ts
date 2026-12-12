@@ -56,8 +56,16 @@ export type Plan = {
 export type LastTick = {
   at: number;
   mem_available_mib: number;
+  mem_total_mib: number;
   swap_free_pct: number | null;
   cpu_usage_pct: number | null;
+  disk_mount: string;
+  disk_total_mib: number;
+  disk_available_mib: number;
+  disk_free_pct: number | null;
+  runner_rss_mib: number;
+  runner_processes: number;
+  runner_disk_mib: number;
   budget: { remaining: number; limit: number };
   plan: Plan;
   scopes: ScopeSnap[];

@@ -22,12 +22,17 @@ First release.
   writing, plus a live logs view.
 - `web.bind` accepts explicit addresses and the `"lan"` and `"tailscale"`
   keywords, which resolve to the primary LAN IPv4 and Tailscale IPv4 at start.
-- Two-speed daemon loop: GitHub is polled at most once per minute (fixed in
-  0.1.0) while systemd state and the web UI refresh every 5 seconds.
+- Two-speed daemon loop: GitHub is polled on the configured `poll_interval`
+  while systemd state and the web UI refresh every 5 seconds.
 - Overview cards explain what each number counts, with host CPU usage shown
   between the GitHub API budget and available memory.
 - The GitHub API budget card can force a live rate-limit readout; the value is
   shown only after GitHub has answered.
+- Branded web UI using the Huskarl logo as favicon and sidebar mark, with the
+  app titled "Huskarl - Self Hosted GH Runner Manager".
+- Overview adds a Disk available card for the filesystem holding `/home` (or
+  `/` when `/home` is not separate), and the memory and disk tooltips report
+  total capacity plus the share used by GitHub runner processes.
 - systemd unit and example configuration.
 
 [0.1.0]: https://github.com/brrrassica/huskarl/releases/tag/v0.1.0

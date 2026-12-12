@@ -364,10 +364,10 @@ runner_units = ["actions.runner.o-{name}.x.service"]
             mp.undo()
 
 
-def test_github_polls_are_throttled(monkeypatch=None):
+def test_github_polls_follow_configured_interval(monkeypatch=None):
     mp = _mp(monkeypatch)
     scope = mk_scope()
-    dm = daemon.Daemon(mk_cfg(scope), FakePoller(queued=1))
+    dm = daemon.Daemon(mk_cfg(scope, poll_interval=120), FakePoller(queued=1))
     _patch_common(mp, scope)
     mp.setattr(units, "unit_states",
                lambda us: {u: ("active", "running") for u in us})
@@ -377,16 +377,68 @@ def test_github_polls_are_throttled(monkeypatch=None):
     try:
         dm.tick(apply=False)
         assert dm._poll_cache, "first pass must poll GitHub"
+        assert dm.web_snapshot()["github_poll_interval"] == 120
         polls = dm.poller.calls
         clock["t"] += 5
         dm.tick(apply=False)
         assert dm.poller.calls == polls  # cached between GitHub polls
-        clock["t"] += daemon.GITHUB_POLL_SECONDS
+        clock["t"] += 114  # 119 s since the poll
+        dm.tick(apply=False)
+        assert dm.poller.calls == polls
+        clock["t"] += 2  # 121 s since the poll
         dm.tick(apply=False)
         assert dm.poller.calls > polls
     finally:
         if hasattr(mp, "undo"):
             mp.undo()
+
+
+def test_disk_usage_maps_only_root_or_home(monkeypatch=None):
+    mp = _mp(monkeypatch)
+
+    class Stat:
+        def __init__(self, dev):
+            self.st_dev = dev
+
+    class Vfs:
+        f_blocks = 100
+        f_frsize = 1024 * 1024
+        f_bavail = 40
+
+    mp.setattr(mem.os, "statvfs", lambda path: Vfs())
+    try:
+        mp.setattr(mem.os, "stat", lambda path: Stat(1 if path == "/" else 2))
+        home = mem.disk_usage()
+        assert home["mount"] == "/home"
+        assert (home["total_mib"], home["available_mib"]) == (100, 40)
+        assert home["free_pct"] == 40.0
+
+        mp.setattr(mem.os, "stat", lambda path: Stat(1))
+        root = mem.disk_usage()
+        assert root["mount"] == "/"
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_tree_usage_counts_allocated_blocks_once():
+    root = tempfile.mkdtemp()
+    os.makedirs(os.path.join(root, "nested"))
+    payload = b"x" * (2 * 1024 * 1024)
+    path = os.path.join(root, "nested", "blob.bin")
+    with open(path, "wb") as fh:
+        fh.write(payload)
+    os.link(path, os.path.join(root, "hardlink.bin"))
+    # Same tree passed twice must not be counted twice.
+    assert mem.tree_usage_mib([root, root]) >= 2
+    assert mem.tree_usage_mib([os.path.join(root, "missing")]) == 0
+
+
+def test_runner_process_usage_shape():
+    usage = mem.runner_process_usage()
+    assert set(usage) == {"rss_mib", "processes"}
+    assert isinstance(usage["rss_mib"], int) and usage["rss_mib"] >= 0
+    assert isinstance(usage["processes"], int) and usage["processes"] >= 0
 
 
 def test_refresh_budget_publishes_value(monkeypatch=None):
@@ -402,6 +454,12 @@ def test_refresh_budget_publishes_value(monkeypatch=None):
         assert (result["remaining"], result["limit"]) == (4000, 5000)
         assert dm.web_snapshot()["last_tick"]["budget"] == {
             "remaining": 4000, "limit": 5000}
+        tick = dm.web_snapshot()["last_tick"]
+        assert tick["disk_mount"] in ("/", "/home")
+        assert isinstance(tick["disk_available_mib"], int)
+        assert isinstance(tick["mem_total_mib"], int)
+        assert isinstance(tick["runner_rss_mib"], int)
+        assert isinstance(tick["runner_disk_mib"], int)
     finally:
         if hasattr(mp, "undo"):
             mp.undo()

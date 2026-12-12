@@ -58,6 +58,11 @@ function fmtDuration(seconds: number): string {
   return `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
+function fmtMib(mib: number): string {
+  if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`;
+  return `${mib} MiB`;
+}
+
 function fmtTime(epoch: number | null | undefined): string {
   if (!epoch) return "never";
   return new Date(epoch * 1000).toLocaleTimeString();
@@ -95,6 +100,7 @@ function Metric({
   tip,
   icon,
   action,
+  compact,
 }: {
   label: string;
   value: string;
@@ -102,9 +108,14 @@ function Metric({
   tip?: string;
   icon?: IconName;
   action?: ReactNode;
+  compact?: boolean;
 }) {
   return (
-    <div className="metric" data-tip={tip || undefined} tabIndex={tip ? 0 : undefined}>
+    <div
+      className={`metric${compact ? " compact" : ""}`}
+      data-tip={tip || undefined}
+      tabIndex={tip ? 0 : undefined}
+    >
       <div className="metric-top">
         <span className="metric-label">{label}</span>
         <span className="metric-tools">
@@ -578,9 +589,9 @@ function Login({ onLogin }: { onLogin: (token: string) => Promise<void> }) {
       <div className="login-glow" aria-hidden="true" />
       <form className="card login-card" onSubmit={submit}>
         <div className="login-brand">
-          <span className="brand-mark">h</span>
+          <img className="brand-mark" src="/huskarl.png" alt="" />
           <div>
-            <h1>huskarl</h1>
+            <h1>Huskarl</h1>
             <p className="muted">Self-hosted GitHub Actions runner control.</p>
           </div>
         </div>
@@ -828,10 +839,10 @@ export default function App() {
       />
       <aside className={`sidebar ${drawer ? "drawer-open" : ""}`}>
         <div className="sidebar-head">
-          <button className="brand" onClick={() => navigate("overview")} title="huskarl">
-            <span className="brand-mark">h</span>
+          <button className="brand" onClick={() => navigate("overview")} title="Huskarl">
+            <img className="brand-mark" src="/huskarl.png" alt="" />
             <span className="brand-text">
-              <strong>huskarl</strong>
+              <strong>Huskarl</strong>
               <small>runner control</small>
             </span>
           </button>
@@ -909,6 +920,7 @@ export default function App() {
                 hint={`${totals.running === 0 ? "none running · " : ""}cap ${cap}`}
                 tip={planTip}
                 icon="runners"
+                compact
               />
               <Metric
                 label="Busy"
@@ -916,6 +928,7 @@ export default function App() {
                 hint={totals.busy === 0 ? "No busy runners" : undefined}
                 tip={`Runners currently executing a job, summed across all scopes.${totals.busy === 0 ? "\nNo busy runners." : ""}`}
                 icon="spark"
+                compact
               />
               <Metric
                 label="Queued"
@@ -923,6 +936,7 @@ export default function App() {
                 hint={totals.queued === 0 ? "None queued" : undefined}
                 tip={`Jobs waiting for a free runner across every watched repo.${totals.queued === 0 ? "\nNone queued." : ""}`}
                 icon="jobs"
+                compact
               />
               <Metric
                 label="In progress"
@@ -930,6 +944,7 @@ export default function App() {
                 hint={totals.inProgress === 0 ? "None in progress" : undefined}
                 tip={`Jobs currently running across every watched repo.${totals.inProgress === 0 ? "\nNone in progress." : ""}`}
                 icon="jobs"
+                compact
               />
               <Metric
                 label="GitHub API budget"
@@ -962,7 +977,32 @@ export default function App() {
                 label="Mem available"
                 value={last ? `${last.mem_available_mib} MiB` : "unknown"}
                 hint={last?.swap_free_pct != null ? `swap free ${last.swap_free_pct.toFixed(1)}%` : undefined}
-                tip="Host MemAvailable. Huskarl stops scaling a scope up when free memory drops below the configured memory guard."
+                tip={`Host MemAvailable. Huskarl stops scaling a scope up when free memory drops below the configured memory guard.${
+                  last
+                    ? `\nTotal RAM: ${fmtMib(last.mem_total_mib)}. GitHub runners: ${fmtMib(last.runner_rss_mib)} across ${last.runner_processes} process${last.runner_processes === 1 ? "" : "es"}.`
+                    : ""
+                }`}
+                icon="server"
+              />
+              <Metric
+                label="Disk available"
+                value={
+                  last
+                    ? last.disk_total_mib
+                      ? `${(last.disk_available_mib / 1024).toFixed(1)} GiB`
+                      : "unknown"
+                    : "unknown"
+                }
+                hint={
+                  last?.disk_free_pct != null
+                    ? `${last.disk_free_pct.toFixed(0)}% free · ${last.disk_mount}`
+                    : undefined
+                }
+                tip={`Free space on the filesystem holding ${last?.disk_mount ?? "/home"} (${last?.disk_mount === "/" ? "root, since /home is not a separate partition" : "the home partition when it is separate"}). Runners and state live there, so this is the space that matters.${
+                  last
+                    ? `\nTotal: ${fmtMib(last.disk_total_mib)}. GitHub runners: ${fmtMib(last.runner_disk_mib)}.`
+                    : ""
+                }`}
                 icon="server"
               />
             </section>
