@@ -356,6 +356,7 @@ runner_units = ["actions.runner.o-{name}.x.service"]
         dm = daemon.Daemon(cfg, FakePoller(), config_path=path)
         dm._github_polled_at = 123.0
         dm._poll_cache = {"a": (1, 0, "")}
+        dm._runner_disk_at = 123.0
         write("b")
         future = dm.submit_command("reload_config")
         dm._drain_commands()
@@ -365,6 +366,7 @@ runner_units = ["actions.runner.o-{name}.x.service"]
         # New poll_interval/scopes must take effect on the next pass.
         assert dm._github_polled_at == 0.0
         assert dm._poll_cache == {}
+        assert dm._runner_disk_at == 0.0
     finally:
         if hasattr(mp, "undo"):
             mp.undo()

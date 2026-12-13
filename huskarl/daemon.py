@@ -397,9 +397,11 @@ class Daemon:
                                for name, entry in self._overrides.items()
                                if name in valid}
         # A reload may change poll_interval or the scope list, so forget the
-        # poll throttle and cached counts: the next pass must poll fresh.
+        # poll and disk-scan throttles and cached counts: the next pass must
+        # observe fresh data.
         self._github_polled_at = 0.0
         self._poll_cache.clear()
+        self._runner_disk_at = 0.0
         self._installed_units = set(units.list_runner_units())
         return {"ok": True, "scopes": len(new_cfg.scopes),
                 "note": "bind/port changes take effect after restart"}
