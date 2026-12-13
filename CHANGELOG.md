@@ -4,6 +4,34 @@ All notable changes to huskarl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.1] - 2026-12-13
+
+Follow-up fixes after the first release.
+
+### Changed
+
+- Overview scope cards and runner rows now sort active entries first, with
+  everything else alphabetical.
+- Metric labels and hints wrap on narrow screens instead of being clipped to
+  an ellipsis.
+- The GitHub API budget tooltip reports that it is waiting for the first
+  GitHub response until a rate limit is known.
+
+### Fixed
+
+- Reloading the configuration now resets the GitHub poll and runner disk-scan
+  throttles, so a changed `poll_interval` or scope list takes effect on the
+  next pass.
+- Plan logging, GitHub budget checks, and state fsyncs follow the GitHub poll
+  cadence instead of repeating on every 5-second UI tick.
+- Saving state with no state file configured no longer writes a stray `.tmp`
+  file next to the process working directory.
+- The wheel ships the web UI brand images (`huskarl.png`, `favicon.png`), so an
+  installed UI no longer shows a broken logo or favicon.
+- Removed unused imports.
+
+[0.1.1]: https://github.com/brrrassica/huskarl/releases/tag/v0.1.1
+
 ## [0.1.0] - 2026-12-12
 
 First release.
