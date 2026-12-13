@@ -399,6 +399,63 @@ def test_github_polls_follow_configured_interval(monkeypatch=None):
             mp.undo()
 
 
+def test_unchanged_plan_logging_is_throttled(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    dm = daemon.Daemon(mk_cfg(scope, poll_interval=120), FakePoller())
+    _patch_common(mp, scope)
+    mp.setattr(units, "unit_states",
+               lambda us: {u: ("active", "running") for u in us})
+    clock = {"t": 1000.0}
+    mp.setattr(daemon.time, "monotonic", lambda: clock["t"])
+    mp.setattr(daemon.time, "time", lambda: 1000000.0)
+    lines: list[str] = []
+    mp.setattr(daemon.log, "info", lambda msg: lines.append(msg))
+
+    def summaries() -> int:
+        return sum(1 for line in lines if line.startswith("runners up="))
+
+    try:
+        dm.tick(apply=False)
+        assert summaries() == 1
+        clock["t"] += 5
+        dm.tick(apply=False)
+        assert summaries() == 1  # unchanged plan, no new journal line
+        clock["t"] += 120
+        dm.tick(apply=False)
+        assert summaries() == 2  # heartbeat on the next GitHub poll
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
+def test_state_save_rides_poll_cadence(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    dm = daemon.Daemon(mk_cfg(scope, poll_interval=120), FakePoller())
+    _patch_common(mp, scope)
+    mp.setattr(units, "unit_states",
+               lambda us: {u: ("active", "running") for u in us})
+    mp.setattr(dm, "_apply", lambda plan: None)
+    clock = {"t": 1000.0}
+    mp.setattr(daemon.time, "monotonic", lambda: clock["t"])
+    mp.setattr(daemon.time, "time", lambda: 1000000.0)
+    saves: list[int] = []
+    mp.setattr(dm.state, "save", lambda: saves.append(1))
+    try:
+        dm.tick(apply=True)
+        assert len(saves) == 1  # first pass polls and persists
+        clock["t"] += 5
+        dm.tick(apply=True)
+        assert len(saves) == 1  # nothing changed between polls
+        clock["t"] += 120
+        dm.tick(apply=True)
+        assert len(saves) == 2
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 def test_disk_usage_maps_only_root_or_home(monkeypatch=None):
     mp = _mp(monkeypatch)
 

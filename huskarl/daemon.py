@@ -58,9 +58,14 @@ class Daemon:
         self._github_polled_at = 0.0
         self._poll_cache: dict[str, tuple[int, int, str]] = {}
         # Runner disk usage is a du-walk, so it rides the GitHub poll cadence
-        # (60 s) instead of the 5 s UI tick; RAM is cheap and sampled per tick.
+        # (poll_interval) instead of the 5 s UI tick; RAM is cheap and sampled
+        # per tick.
         self._runner_disk_mib = 0
         self._runner_disk_at = 0.0
+        # Journal throttles: the UI tick is 5 s, so unchanged plans and a
+        # persistently low budget must not log on every pass.
+        self._last_plan_summary: tuple[int, int, int, int] | None = None
+        self._last_plan_log_at = 0.0
         # Seed the CPU sampler so the first reconcile pass already has a delta.
         mem.cpu_usage_pct()
 
@@ -469,14 +474,19 @@ class Daemon:
         mem_available = mem.available_mib()
         plan = planner.plan(self.cfg, views, now, mem_available)
         self._log_plan(plan, views)
-        self._check_budget()
+        if poll_github:
+            # The cached headers only move when GitHub answers, so checking on
+            # the 5 s UI tick would just repeat the same warning.
+            self._check_budget()
         self._record_tick(now, views, plan, mem_available)
 
         try:
             if do_apply and not plan.empty:
                 self._apply(plan)
         finally:
-            if do_apply:
+            # Persisting every 5 s would fsync the state file 12 times a minute
+            # for no new data; poll ticks and applied actions are what change it.
+            if do_apply and (poll_github or plan.actions):
                 self.state.save()
         return plan
 
@@ -508,10 +518,19 @@ class Daemon:
     def _log_plan(self, plan: planner.Plan, views: list[planner.ScopeView]) -> None:
         busy_total = sum(len(v.busy_units) for v in views)
         running_total = sum(v.running for v in views)
-        log.info(
-            f"runners up={running_total} busy={busy_total} "
-            f"want={sum(plan.want.values())} actions={len(plan.actions)}"
-        )
+        summary = (running_total, busy_total, sum(plan.want.values()),
+                   len(plan.actions))
+        now = time.monotonic()
+        # Log on change or action, otherwise once per GitHub poll: an unchanged
+        # plan repeats every 5 s and would flood the journal.
+        if (plan.actions or summary != self._last_plan_summary
+                or now - self._last_plan_log_at >= self.cfg.poll_interval):
+            log.info(
+                f"runners up={running_total} busy={busy_total} "
+                f"want={summary[2]} actions={summary[3]}"
+            )
+            self._last_plan_summary = summary
+            self._last_plan_log_at = now
         for scope_name, note in sorted(plan.notes.items()):
             if scope_name.startswith("_"):
                 log.warn(note)
