@@ -15,7 +15,7 @@ import os
 import sys
 
 from . import config as config_mod
-from . import log, mem, planner, units
+from . import log, mem, units
 from .daemon import Daemon, build_poller
 from .github import GitHubError
 

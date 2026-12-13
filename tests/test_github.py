@@ -11,7 +11,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from huskarl.config import Scope
-from huskarl.github import GitHubError, Poller
+from huskarl.github import Poller
 
 
 class FakeResp:

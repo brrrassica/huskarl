@@ -8,7 +8,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from huskarl.config import Config, Scope
-from huskarl.planner import ScopeView, floor_for, plan
+from huskarl.planner import ScopeView, plan
 
 READY = ("active", "running")
 DOWN = ("inactive", "dead")
