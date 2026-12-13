@@ -145,6 +145,26 @@ function EmptyState({
   );
 }
 
+/** Active scopes first, everything else alphabetically. */
+function sortScopes(scopes: ScopeSnap[]): ScopeSnap[] {
+  return [...scopes].sort((a, b) => {
+    const aActive = a.quiet_for === null;
+    const bActive = b.quiet_for === null;
+    if (aActive !== bActive) return aActive ? -1 : 1;
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/** Running/busy runners first, everything else alphabetically. */
+function sortUnits(units: ScopeSnap["units"]): ScopeSnap["units"] {
+  return [...units].sort((a, b) => {
+    const aActive = a.running || a.busy;
+    const bActive = b.running || b.busy;
+    if (aActive !== bActive) return aActive ? -1 : 1;
+    return a.unit.localeCompare(b.unit, undefined, { numeric: true });
+  });
+}
+
 function ScopeCard({
   scope,
   override,
@@ -231,7 +251,7 @@ function ScopeCard({
             </tr>
           </thead>
           <tbody>
-            {scope.units.map((unit) => (
+            {sortUnits(scope.units).map((unit) => (
               <tr key={unit.unit}>
                 <td className="mono">{unit.unit}</td>
                 <td className="mono">{unit.state.join("/")}</td>
@@ -1015,7 +1035,7 @@ export default function App() {
                 </EmptyState>
               </section>
             ) : (
-              scopes.map((scope) => (
+              sortScopes(scopes).map((scope) => (
                 <ScopeCard
                   key={scope.name}
                   scope={scope}
