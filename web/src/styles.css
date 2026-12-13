@@ -580,6 +580,16 @@ code {
   .metric-value {
     font-size: 1.55rem;
   }
+
+  /* Narrow/mobile cards may be tall enough for two lines, so let the text
+     wrap instead of being clipped to an ellipsis. Numbers stay on one line. */
+  .metric-label,
+  .metric-hint {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
 }
 
 /* -------------------------------------------------------------- badges */

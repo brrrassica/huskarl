@@ -945,7 +945,7 @@ export default function App() {
                 value={budget && budget.limit ? `${budget.remaining}/${budget.limit}` : "unknown"}
                 hint={budgetPct !== null ? `${budgetPct}% left` : undefined}
                 tip={`GitHub API requests left in the current rate-limit window.${
-                  budget ? `\n${budget.remaining} of ${budget.limit} remaining.` : "\nWaiting for the first tick."
+                  budget && budget.limit ? `\n${budget.remaining} of ${budget.limit} remaining.` : "\nWaiting for the first GitHub response."
                 }`}
                 action={
                   <button
