@@ -76,6 +76,10 @@ class State:
         return out
 
     def save(self) -> None:
+        if not self.path:
+            # No state file configured: persist nothing rather than writing a
+            # stray ".tmp" next to the process working directory.
+            return
         tmp = f"{self.path}.tmp"
         try:
             parent = os.path.dirname(self.path)

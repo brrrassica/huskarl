@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from . import config as config_mod
 from . import log, mem, planner, units
 from .config import Config
-from .github import GitHubError, Poller, RateLimited
+from .github import GitHubError, Poller
 from .state import State
 
 # Two cadences on purpose. The web UI and the systemd side of a reconcile pass
@@ -391,6 +391,10 @@ class Daemon:
             self._overrides = {name: entry
                                for name, entry in self._overrides.items()
                                if name in valid}
+        # A reload may change poll_interval or the scope list, so forget the
+        # poll throttle and cached counts: the next pass must poll fresh.
+        self._github_polled_at = 0.0
+        self._poll_cache.clear()
         self._installed_units = set(units.list_runner_units())
         return {"ok": True, "scopes": len(new_cfg.scopes),
                 "note": "bind/port changes take effect after restart"}

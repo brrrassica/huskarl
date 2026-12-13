@@ -354,12 +354,17 @@ runner_units = ["actions.runner.o-{name}.x.service"]
     _patch_common(mp, cfg.scopes[0])
     try:
         dm = daemon.Daemon(cfg, FakePoller(), config_path=path)
+        dm._github_polled_at = 123.0
+        dm._poll_cache = {"a": (1, 0, "")}
         write("b")
         future = dm.submit_command("reload_config")
         dm._drain_commands()
         result = future.result()
         assert result["ok"] is True
         assert dm.cfg.scopes[0].name == "b"
+        # New poll_interval/scopes must take effect on the next pass.
+        assert dm._github_polled_at == 0.0
+        assert dm._poll_cache == {}
     finally:
         if hasattr(mp, "undo"):
             mp.undo()
@@ -423,16 +428,20 @@ def test_disk_usage_maps_only_root_or_home(monkeypatch=None):
 
 
 def test_tree_usage_counts_allocated_blocks_once():
+    import shutil
     root = tempfile.mkdtemp()
-    os.makedirs(os.path.join(root, "nested"))
-    payload = b"x" * (2 * 1024 * 1024)
-    path = os.path.join(root, "nested", "blob.bin")
-    with open(path, "wb") as fh:
-        fh.write(payload)
-    os.link(path, os.path.join(root, "hardlink.bin"))
-    # Same tree passed twice must not be counted twice.
-    assert mem.tree_usage_mib([root, root]) >= 2
-    assert mem.tree_usage_mib([os.path.join(root, "missing")]) == 0
+    try:
+        os.makedirs(os.path.join(root, "nested"))
+        payload = b"x" * (2 * 1024 * 1024)
+        path = os.path.join(root, "nested", "blob.bin")
+        with open(path, "wb") as fh:
+            fh.write(payload)
+        os.link(path, os.path.join(root, "hardlink.bin"))
+        # Same tree passed twice must not be counted twice.
+        assert mem.tree_usage_mib([root, root]) >= 2
+        assert mem.tree_usage_mib([os.path.join(root, "missing")]) == 0
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
 def test_runner_process_usage_shape():

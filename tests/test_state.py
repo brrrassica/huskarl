@@ -207,6 +207,22 @@ def test_load_invalid_utf8_state_starts_fresh():
     assert st.data == {}
 
 
+def test_save_without_path_is_noop():
+    import shutil
+    import tempfile
+    d = tempfile.mkdtemp()
+    old = os.getcwd()
+    os.chdir(d)
+    try:
+        st = State("")
+        st.data["s"] = {"quiet_since_epoch": 1.0}
+        st.save()
+        assert os.listdir(d) == []
+    finally:
+        os.chdir(old)
+        shutil.rmtree(d, ignore_errors=True)
+
+
 if __name__ == "__main__":
     import tempfile, shutil
     failed = 0
