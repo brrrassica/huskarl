@@ -467,8 +467,8 @@ class _FakeRunnerOps:
         self.calls.append(("create", scope, name, labels))
         return _FakeJob("create")
 
-    def activate(self, scope, name, labels):
-        self.calls.append(("activate", scope, name, labels))
+    def activate(self, scope, name, labels, unit=None):
+        self.calls.append(("activate", scope, name, labels, unit))
         return _FakeJob("activate")
 
     def discard(self, unit, confirm):
@@ -514,7 +514,7 @@ def test_runner_job_routes():
 
         assert ops.calls == [
             ("create", "s", "runner", ["linux"]),
-            ("activate", "s", "runner", []),
+            ("activate", "s", "runner", [], unit),
             ("discard", unit, "runner"),
         ]
     finally:

@@ -73,6 +73,43 @@ def install_path(cfg: Config, scope: Scope, runner_name: str) -> str:
     return os.path.join(cfg.web.runner_root, scope.name, runner_name)
 
 
+def locate_install_path(cfg: Config, scope: Scope, runner_name: str) -> str:
+    """Installed runner directory, following a renamed scope if needed.
+
+    The directory is normally ``<runner_root>/<scope>/<runner>``. If the scope
+    was renamed, the old directory survives; fall back to a safe search so a
+    discard still finds the files it should remove.
+    """
+    primary = install_path(cfg, scope, runner_name)
+    if os.path.isdir(primary):
+        return primary
+    root = os.path.realpath(cfg.web.runner_root)
+    try:
+        entries = os.listdir(root)
+    except OSError:
+        return primary
+    for entry in entries:
+        candidate = os.path.join(root, entry, runner_name)
+        if (os.path.isdir(candidate)
+                and os.path.realpath(candidate).startswith(root + os.sep)):
+            return candidate
+    return primary
+
+
+def scope_for_unit(cfg: Config, unit: str, runner_name: str) -> Scope | None:
+    """Scope that owns (or should own) ``unit``, even when it is orphaned."""
+    for scope in cfg.scopes:
+        if unit in scope.runner_units:
+            return scope
+    for scope in cfg.scopes:
+        try:
+            if unit_name(scope, runner_name) == unit:
+                return scope
+        except ProvisionError:
+            continue
+    return None
+
+
 def runner_url(version: str) -> str:
     arch = {"x86_64": "x64", "amd64": "x64",
             "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine())
@@ -205,12 +242,14 @@ class RunnerOps:
             lambda progress, cancelled: self._create(scope, name, labels,
                                                     progress, cancelled))
 
-    def activate(self, scope: str, name: str, labels=()) -> Job:
+    def activate(self, scope: str, name: str, labels=(),
+                 unit: str | None = None) -> Job:
         labels = clean_labels(labels)
         return self._jobs.submit(
             "activate",
             lambda progress, cancelled: self._activate(scope, name, labels,
-                                                       progress, cancelled))
+                                                       progress, cancelled,
+                                                       unit=unit))
 
     def discard(self, unit: str, confirm: str) -> Job:
         return self._jobs.submit(
@@ -342,7 +381,7 @@ class RunnerOps:
 
     def _deregister(self, cfg: Config, scope: Scope, name: str,
                     api_path: str) -> None:
-        dest = install_path(cfg, scope, name)
+        dest = locate_install_path(cfg, scope, name)
         token = ""
         try:
             token = gh.removal_token(api_path, host=cfg.web.gh_host,
@@ -367,14 +406,25 @@ class RunnerOps:
 
     # -- activation ---------------------------------------------------------
     def _activate(self, scope_name: str, name: str, labels: tuple[str, ...],
-                  progress, cancelled) -> dict:
+                  progress, cancelled, unit: str | None = None) -> dict:
         cfg = self._get_config()
         try:
             scope = cfg.scope_by_name(scope_name)
         except KeyError:
             raise ProvisionError(f"unknown scope: {scope_name!r}") from None
-        unit = unit_name(scope, name)
-        if unit not in set(units.list_runner_units()):
+        expected = unit_name(scope, name)
+        if unit is not None and unit != expected:
+            raise ProvisionError(
+                f"{unit} is not a runner of scope {scope_name!r} "
+                f"(expected {expected}); adopt it into the scope that "
+                "matches its GitHub target")
+        unit = expected
+        installed = set(units.list_runner_units())
+        owner = next((s for s in cfg.scopes if unit in s.runner_units), None)
+        if owner is not None and owner.name != scope.name:
+            raise ProvisionError(
+                f"{unit} already belongs to scope {owner.name!r}")
+        if unit not in installed:
             progress("runner is not installed; provisioning it")
             return self._create(scope_name, name, labels, progress, cancelled)
 
@@ -392,13 +442,16 @@ class RunnerOps:
     # -- discard ------------------------------------------------------------
     def _discard(self, unit: str, confirm: str, progress, cancelled) -> dict:
         cfg = self._get_config()
-        owner = next((s for s in cfg.scopes if unit in s.runner_units), None)
-        if owner is None:
-            raise ProvisionError("unit is not in the huskarl config")
         name = runner_name_from_unit(unit)
         if not name or confirm != name:
             raise ProvisionError("confirmation must exactly match the runner name")
-        if len(owner.runner_units) <= 1:
+        owner = scope_for_unit(cfg, unit, name)
+        if owner is None:
+            raise ProvisionError(
+                "unit is not in the huskarl config and no configured scope "
+                "matches its GitHub target; add the matching scope first")
+        configured = unit in owner.runner_units
+        if configured and len(owner.runner_units) <= 1:
             raise ProvisionError(
                 "cannot discard the last runner of a scope; remove the scope "
                 "from the config instead")
@@ -426,14 +479,15 @@ class RunnerOps:
         self._control_wait("daemon_reload")
 
         progress("removing runner files")
-        dest = install_path(cfg, owner, name)
+        dest = locate_install_path(cfg, owner, name)
         root = os.path.realpath(cfg.web.runner_root)
         target = os.path.realpath(dest)
         if target.startswith(root + os.sep) and os.path.isdir(target):
             shutil.rmtree(target)
 
-        progress("updating config")
-        self._write_config(with_unit(cfg, owner.name, unit, add=False))
-        self._control_wait("reload_config")
+        if configured:
+            progress("updating config")
+            self._write_config(with_unit(cfg, owner.name, unit, add=False))
+            self._control_wait("reload_config")
         progress("runner discarded")
         return {"ok": True, "unit": unit, "discarded": True}

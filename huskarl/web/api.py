@@ -777,7 +777,7 @@ def _activate_runner(ctx, unit: str, body: bytes, client_ip: str,
                                    "action": "activate", "unit": unit,
                                    "scope": scope, "labels": labels})
     try:
-        job = ctx.runner_ops.activate(scope, name, labels)
+        job = ctx.runner_ops.activate(scope, name, labels, unit=unit)
     except ProvisionError as exc:
         return json_response(400, {"error": str(exc)})
     _audit_job(ctx, "job:activate", unit, client_ip, {"scope": scope}, auth)

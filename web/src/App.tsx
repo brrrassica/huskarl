@@ -312,10 +312,12 @@ function OrphanTable({
   orphans,
   scopes,
   onAdopt,
+  onDiscard,
 }: {
   orphans: string[];
   scopes: ScopeConfig[];
   onAdopt: (unit: string, scope: string) => void;
+  onDiscard: (unit: string) => void;
 }) {
   const [targets, setTargets] = useState<Record<string, string>>({});
   if (orphans.length === 0) return null;
@@ -325,29 +327,30 @@ function OrphanTable({
         <div>
           <h2>Orphaned runners</h2>
           <span className="muted">
-            Installed units that are not in any scope. Adopt one to manage it again.
+            Installed units that are not in any scope. Adopt one into its matching
+            scope, or discard it if it is no longer wanted.
           </span>
         </div>
       </header>
-      {scopes.length === 0 ? (
-        <p className="muted">Add a scope before adopting an orphaned runner.</p>
-      ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>unit</th>
-                <th>adopt into</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {orphans.map((unit) => {
-                const target = targets[unit] ?? scopes[0]?.name ?? "";
-                return (
-                  <tr key={unit}>
-                    <td className="mono">{unit}</td>
-                    <td>
+      <div className="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>unit</th>
+              <th>adopt into</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {orphans.map((unit) => {
+              const target = targets[unit] ?? scopes[0]?.name ?? "";
+              return (
+                <tr key={unit}>
+                  <td className="mono">{unit}</td>
+                  <td>
+                    {scopes.length === 0 ? (
+                      <span className="muted">No scopes configured</span>
+                    ) : (
                       <select
                         value={target}
                         onChange={(event) =>
@@ -361,23 +364,29 @@ function OrphanTable({
                           </option>
                         ))}
                       </select>
-                    </td>
-                    <td className="row-actions">
-                      <button
-                        className="small"
-                        disabled={!target}
-                        onClick={() => onAdopt(unit, target)}
-                      >
-                        Adopt
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+                    )}
+                  </td>
+                  <td className="row-actions">
+                    <button
+                      className="small"
+                      disabled={!target}
+                      onClick={() => onAdopt(unit, target)}
+                    >
+                      Adopt
+                    </button>
+                    <button
+                      className="small danger"
+                      onClick={() => onDiscard(unit)}
+                    >
+                      Discard
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </section>
   );
 }
@@ -393,7 +402,7 @@ function RunnerTable({
   orphans: string[];
   onActivate: (row: RunnerRow) => void;
   onDeactivate: (row: RunnerRow) => void;
-  onDiscard: (row: RunnerRow) => void;
+  onDiscard: (unit: string) => void;
 }) {
   return (
     <section className="card">
@@ -441,7 +450,7 @@ function RunnerTable({
                       className="small danger"
                       disabled={row.busy}
                       title={row.busy ? "Runner is busy; wait for the job to finish" : undefined}
-                      onClick={() => onDiscard(row)}
+                      onClick={() => onDiscard(row.unit)}
                     >
                       Discard
                     </button>
@@ -897,15 +906,15 @@ export default function App() {
     void runControl(() => api.deactivateRunner(row.unit));
   }
 
-  function onDiscard(row: RunnerRow) {
-    const name = runnerName(row.unit);
+  function onDiscard(unit: string) {
+    const name = runnerName(unit);
     const typed = window.prompt(
       `This permanently deregisters and deletes runner "${name}".\nType the runner name to confirm:`,
     );
     if (typed !== name) return;
     void runControl(async () => {
-      const preview = await api.previewDiscard(row.unit);
-      return api.discardRunner(row.unit, typed, preview.confirmation_token);
+      const preview = await api.previewDiscard(unit);
+      return api.discardRunner(unit, typed, preview.confirmation_token);
     });
   }
 
@@ -1191,6 +1200,7 @@ export default function App() {
               orphans={orphans}
               scopes={daemon?.scopes ?? []}
               onAdopt={onAdopt}
+              onDiscard={onDiscard}
             />
             <Jobs jobs={jobs.slice(0, 5)} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
           </div>

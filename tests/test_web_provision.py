@@ -265,6 +265,97 @@ def test_scope_target_infers_org_from_watch_repos():
         assert "cannot infer" in str(exc)
 
 
+def test_discard_orphan_unit_finds_scope_and_files(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    root = tempfile.mkdtemp()
+    cfg, path = _cfg(root)
+    unit = "actions.runner.owner-repo.orphan.service"
+    # Orphaned from the config, and its files live under the scope's old name.
+    old_scope_dir = os.path.join(root, "old-name", "orphan")
+    os.makedirs(old_scope_dir)
+    orphan_cfg = dataclasses.replace(
+        cfg, scopes=(dataclasses.replace(cfg.scopes[0], runner_units=()),))
+    calls: list = []
+    try:
+        mp.setattr(units, "is_busy", lambda u: False)
+        mp.setattr(provision, "_systemctl", lambda *a, **k: CP(stdout=""))
+        ops, jobs = _ops(orphan_cfg, path, calls)
+        ops._control_wait = lambda kind, timeout=180, **params: (
+            calls.append(kind) or {"ok": True})
+        ops._deregister = lambda *a: calls.append("deregister")
+
+        result = ops._discard(unit, "orphan", lambda m: None, lambda: False)
+        assert result["discarded"] is True
+        assert not os.path.isdir(old_scope_dir)
+        assert "deregister" in calls
+        assert "reload_config" not in calls, "nothing was configured to update"
+    finally:
+        jobs.shutdown()
+        mp.undo()
+
+
+def test_discard_orphan_without_matching_scope_is_refused(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    root = tempfile.mkdtemp()
+    cfg, path = _cfg(root)
+    unit = "actions.runner.owner-repo.orphan.service"
+    other = dataclasses.replace(
+        cfg.scopes[0], repo="other/repo", watch_repos=("other/repo",),
+        runner_units=())
+    other_cfg = dataclasses.replace(cfg, scopes=(other,))
+    try:
+        ops, jobs = _ops(other_cfg, path, [])
+        try:
+            ops._discard(unit, "orphan", lambda m: None, lambda: False)
+            assert False, "expected ProvisionError"
+        except provision.ProvisionError as exc:
+            assert "no configured scope matches" in str(exc)
+    finally:
+        jobs.shutdown()
+        mp.undo()
+
+
+def test_activate_rejects_a_unit_from_another_scope(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    root = tempfile.mkdtemp()
+    cfg, path = _cfg(root)
+    requested = "actions.runner.other-repo.orphan.service"
+    try:
+        mp.setattr(units, "list_runner_units", lambda: [requested])
+        ops, jobs = _ops(cfg, path, [])
+        try:
+            ops._activate("demo", "orphan", (), lambda m: None, lambda: False,
+                          unit=requested)
+            assert False, "expected ProvisionError"
+        except provision.ProvisionError as exc:
+            assert "is not a runner of scope" in str(exc)
+    finally:
+        jobs.shutdown()
+        mp.undo()
+
+
+def test_activate_refuses_a_unit_owned_by_another_scope(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    root = tempfile.mkdtemp()
+    cfg, path = _cfg(root)
+    unit = "actions.runner.owner-repo.orphan.service"
+    first = dataclasses.replace(cfg.scopes[0], runner_units=(unit,))
+    second = dataclasses.replace(cfg.scopes[0], name="demo2", runner_units=())
+    two_scopes = dataclasses.replace(cfg, scopes=(first, second))
+    try:
+        mp.setattr(units, "list_runner_units", lambda: [unit])
+        ops, jobs = _ops(two_scopes, path, [])
+        try:
+            ops._activate("demo2", "orphan", (), lambda m: None, lambda: False,
+                          unit=unit)
+            assert False, "expected ProvisionError"
+        except provision.ProvisionError as exc:
+            assert "already belongs to scope" in str(exc)
+    finally:
+        jobs.shutdown()
+        mp.undo()
+
+
 def test_runner_name_helpers_and_labels():
     assert provision.runner_name_from_unit(
         "actions.runner.owner-repo.my-runner.service") == "my-runner"
