@@ -12,19 +12,32 @@ All notable changes to huskarl are documented here. The format follows
   scopes, expiry, rate limit and last use), listening address/port editing, and
   connected browser sessions with per-session revocation.
 - Audit view backed by `GET /api/audit`.
-- Adopt action for orphaned runner units, and an `unpin` scope action that
-  clears a pin without resuming a paused scope.
+- Adopt and discard actions for orphaned runner units, and an `unpin` scope
+  action that clears a pin without resuming a paused scope.
 
 ### Changed
 
 - Action failures stay visible until dismissed instead of disappearing on the
   next 5-second refresh.
 - The logs view live-tails the journal, with a pause toggle.
+- The Access view distinguishes errors from confirmations and shows when each
+  API key was created.
+- `huskarl api-key list` shows expiry, per-key rate limit and readable
+  timestamps.
+- The OpenAPI document has stable operation ids and documents `dry_run`,
+  `Idempotency-Key`, and the discard `confirm`/confirmation-token parameters.
 
 ### Fixed
 
 - Rotating an expired API key is refused instead of returning another
   unusable secret.
+- `HEAD` requests are routed like `GET` (without a body) instead of returning
+  405 on read endpoints.
+- An installed runner unit can no longer be adopted into a scope with a
+  different GitHub target, or into a scope when another scope already owns it.
+- Orphaned runner units can be discarded even when they are no longer in the
+  config, as long as a configured scope matches their GitHub target.
+- Setup rejects an empty GitHub host instead of writing an unusable value.
 
 ## [0.1.2] - 2026-12-14
 
