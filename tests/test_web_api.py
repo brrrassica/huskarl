@@ -254,7 +254,10 @@ def test_status_uses_snapshot():
         status, _, body = _req(base, "GET", "/api/status",
                                headers={"Authorization": f"Bearer {_token(cfg)}"})
         assert status == 200
-        assert json.loads(body)["daemon"] == {"scopes": ["s"]}
+        body = json.loads(body)
+        assert body["daemon"] == {"scopes": ["s"]}
+        from huskarl import __version__
+        assert body["version"] == __version__
     finally:
         srv.stop()
 

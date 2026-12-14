@@ -402,6 +402,7 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
     if path == "/api/status":
         snapshot = ctx.snapshot() if ctx.snapshot else {}
         return json_response(200, {
+            "version": __version__,
             "web": {"bind": list(ctx.config.web.bind),
                     "port": ctx.config.web.port},
             "daemon": snapshot,

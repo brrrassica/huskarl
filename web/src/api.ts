@@ -140,6 +140,7 @@ export type DaemonSnapshot = {
 };
 
 export type StatusResponse = {
+  version: string;
   web: { bind: string[]; port: number };
   daemon: DaemonSnapshot;
 };

@@ -1040,7 +1040,10 @@ export default function App() {
           <button className="brand" onClick={() => navigate("overview")} title="Huskarl">
             <img className="brand-mark" src="/huskarl.png" alt="" />
             <span className="brand-text">
-              <strong>Huskarl</strong>
+              <span className="brand-title">
+                <strong>Huskarl</strong>
+                {status ? <span className="brand-version">v{status.version}</span> : null}
+              </span>
               <small>runner control</small>
             </span>
           </button>

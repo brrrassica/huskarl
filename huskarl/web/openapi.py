@@ -92,7 +92,7 @@ def spec() -> dict:
             "/api/capabilities": {"get": _op(
                 "Scopes, limits and enabled features", "monitor")},
             "/api/status": {"get": _op(
-                "Daemon snapshot and web bindings", "monitor")},
+                "Daemon snapshot, web bindings and served version", "monitor")},
             "/api/plan": {"get": _op(
                 "Last reconcile plan", "monitor")},
             "/api/runners": {

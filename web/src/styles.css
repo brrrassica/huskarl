@@ -158,6 +158,19 @@ code {
   letter-spacing: -0.01em;
 }
 
+.brand-title {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+
+.brand-version {
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
 .brand-text small {
   color: var(--muted);
   font-size: 0.68rem;
