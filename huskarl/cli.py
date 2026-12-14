@@ -157,12 +157,18 @@ def cmd_api_key_list(args: argparse.Namespace) -> int:
     if not keys:
         print("no API keys")
         return 0
-    print(f"{'id':18s} {'name':24s} {'scopes':20s} {'revoked':8s} last used")
+    def when(value):
+        return time.strftime("%Y-%m-%d %H:%M", time.localtime(value)) if value else "never"
+
+    print(f"{'id':18s} {'name':24s} {'scopes':20s} {'expires':18s} "
+          f"{'req/min':8s} {'revoked':8s} last used")
     for key in keys:
+        expires = when(key.get("expires_at"))
         print(f"{key['id']:18s} {key['name']:24s} "
-              f"{','.join(key.get('scopes') or []):20s} "
+              f"{','.join(key.get('scopes') or []):20s} {expires:18s} "
+              f"{str(key.get('rate_limit') or 'default'):8s} "
               f"{'yes' if key.get('revoked_at') else 'no':8s} "
-              f"{key.get('last_used_at') or 'never'}")
+              f"{when(key.get('last_used_at'))}")
     return 0
 
 
