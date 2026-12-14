@@ -1092,11 +1092,25 @@ def test_request_id_openapi_and_capabilities():
         assert spec["openapi"].startswith("3.1")
         assert "bearerAuth" in spec["components"]["securitySchemes"]
         assert "/api/keys" in spec["paths"]
+        assert "/api/v1" in spec["info"]["description"]
         for path, item in spec["paths"].items():
             for name in re.findall(r"\{([^}]+)\}", path):
                 params = item.get("parameters", [])
                 assert any(p["name"] == name and p["in"] == "path"
                            and p["required"] for p in params), path
+        ids = [op["operationId"] for item in spec["paths"].values()
+               for method, op in item.items()
+               if method in ("get", "post", "put", "patch", "delete")]
+        assert len(ids) == len(set(ids)), "operation ids must be unique"
+        discard = {p["name"]: p for p in
+                   spec["paths"]["/api/runners/{unit}"]["delete"]["parameters"]}
+        assert discard["confirm"]["in"] == "query" and discard["confirm"]["required"]
+        assert "confirmation_token" in discard
+        assert "Idempotency-Key" in discard
+        control = {p["name"]: p for p in
+                   spec["paths"]["/api/scopes/{scope}/{action}"]["post"]["parameters"]}
+        assert "dry_run" in control
+        assert "202" in spec["paths"]["/api/runners"]["post"]["responses"]
 
         status, _, body = _req(base, "GET", "/api/capabilities", headers=auth)
         assert status == 200

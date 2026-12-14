@@ -16,6 +16,27 @@ _PATH_PARAM = re.compile(r"\{([^{}]+)\}")
 _READ = "read"
 _CONTROL = "control"
 _ADMIN = "admin"
+_MUTATING = ("post", "put", "patch", "delete")
+
+# Operations that honor ?dry_run=1 by validating without submitting.
+_DRY_RUN = {
+    ("post", "/api/runners"),
+    ("post", "/api/runners/{unit}/activate"),
+    ("post", "/api/runners/{unit}/deactivate"),
+    ("delete", "/api/runners/{unit}"),
+    ("post", "/api/units/{unit}/{action}"),
+    ("post", "/api/scopes/{scope}/{action}"),
+}
+# Mutations that answer 202 with a job/operation id to poll.
+_ASYNC = {
+    ("post", "/api/runners"),
+    ("post", "/api/runners/{unit}/activate"),
+    ("delete", "/api/runners/{unit}"),
+}
+
+
+def _operation_id(method: str, path: str) -> str:
+    return method + "_" + re.sub(r"[^A-Za-z0-9]+", "_", path).strip("_")
 
 
 def _op(summary: str, tag: str, scope: str = _READ, *, public: bool = False,
@@ -53,7 +74,8 @@ def spec() -> dict:
             "description": (
                 "REST control plane for the huskarl GitHub Actions runner "
                 "governor. Authenticate automation with an API key as an "
-                "HTTP bearer token. Browser sessions use a cookie plus CSRF."
+                "HTTP bearer token. Browser sessions use a cookie plus CSRF. "
+                "/api/v1/... is an alias for /api/...."
             ),
         },
         "servers": [{"url": "/"}],
@@ -220,6 +242,53 @@ def spec() -> dict:
             },
         },
     }
+    # Operation ids and the parameters shared by the mutation operations.
+    for path, item in doc["paths"].items():
+        for method, op in item.items():
+            if method not in ("get", "post", "put", "patch", "delete"):
+                continue
+            op.setdefault("operationId", _operation_id(method, path))
+            params: list[dict] = []
+            if method in _MUTATING and path != "/api/login":
+                params.append({
+                    "name": "Idempotency-Key", "in": "header", "required": False,
+                    "schema": {"type": "string", "maxLength": 128},
+                    "description": (
+                        "Retry key: a repeated request with the same key and "
+                        "credential replays the first successful response "
+                        "for 10 minutes."),
+                })
+            if (method, path) in _DRY_RUN:
+                params.append({
+                    "name": "dry_run", "in": "query", "required": False,
+                    "schema": {"type": "boolean"},
+                    "description": (
+                        "Validate and preview the action without submitting "
+                        "it to the daemon."),
+                })
+            if method == "delete" and path == "/api/runners/{unit}":
+                params.extend([
+                    {"name": "confirm", "in": "query", "required": True,
+                     "schema": {"type": "string"},
+                     "description": "The runner name, exactly."},
+                    {"name": "confirmation_token", "in": "query",
+                     "required": False, "schema": {"type": "string"},
+                     "description": (
+                         "One-time token from discard/preview (required "
+                         "unless X-Confirmation-Token is sent).")},
+                    {"name": "X-Confirmation-Token", "in": "header",
+                     "required": False, "schema": {"type": "string"},
+                     "description": "Alternative to the confirmation_token query."},
+                ])
+            if params:
+                op.setdefault("parameters", []).extend(params)
+            if (method, path) in _ASYNC:
+                op["responses"]["202"] = {
+                    "description": "Accepted; poll the returned job/operation id"}
+            if method == "delete" and path == "/api/runners/{unit}":
+                op["responses"]["428"] = {
+                    "description": "A valid confirmation token is required"}
+
     # Every {placeholder} in a path needs a matching required path parameter.
     for path, item in doc["paths"].items():
         names = _PATH_PARAM.findall(path)
