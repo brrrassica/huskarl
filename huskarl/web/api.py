@@ -223,6 +223,8 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
     # /api/v1 is the stable alias; /api stays for the existing SPA and clients.
     if path.startswith("/api/v1/"):
         path = "/api/" + path[len("/api/v1/"):]
+    if method == "HEAD":
+        method = "GET"  # routed like GET; the server omits the response body
     if (path.startswith("/api/") and method in ("POST", "PUT", "PATCH", "DELETE")
             and body):
         ctype = (headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
@@ -529,7 +531,7 @@ def _save_setup(ctx, body: bytes, client_ip: str,
         changes["port"] = port
     if not changes:
         return json_response(400, {"error": "nothing to update"})
-    for required in ("gh_account", "runner_root", "runner_user"):
+    for required in ("gh_host", "gh_account", "runner_root", "runner_user"):
         if required in changes and not changes[required]:
             return json_response(400, {"error": f"{required} cannot be empty"})
 

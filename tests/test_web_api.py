@@ -168,6 +168,21 @@ def test_bearer_token_auth():
         srv.stop()
 
 
+def test_head_is_routed_like_get_without_a_body():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    try:
+        status, headers, body = _req(base, "HEAD", "/api/status", headers=auth)
+        assert status == 200
+        assert body == b""
+        assert int(headers.get("Content-Length", "0")) > 0
+        status, _, _ = _req(base, "HEAD", "/api/logout", headers=auth)
+        assert status == 405
+    finally:
+        srv.stop()
+
+
 def test_login_rate_limit():
     tmp = tempfile.mkdtemp()
     _, srv, base = _start(tmp)
@@ -732,6 +747,9 @@ def test_setup_save_updates_config_file():
 
         status, _, _ = _req(base, "POST", "/api/setup",
                             {"gh_account": "  "}, headers=auth)
+        assert status == 400
+        status, _, _ = _req(base, "POST", "/api/setup",
+                            {"gh_host": "  "}, headers=auth)
         assert status == 400
         status, _, _ = _req(base, "POST", "/api/setup",
                             {"port": 70000}, headers=auth)

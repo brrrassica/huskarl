@@ -76,6 +76,7 @@ export default function SetupWizard({ initial, firstRun, onDone, onClose }: Prop
 
   const portNumber = Number(port);
   const stepError = (() => {
+    if (step === 1 && !ghHost.trim()) return "GitHub host is required (usually github.com).";
     if (step === 1 && !ghAccount.trim()) return "Pick a GitHub account so huskarl can manage runners.";
     if (step === 2 && !runnerRoot.trim()) return "Runner directory is required.";
     if (step === 2 && !runnerUser.trim()) return "Runner user is required.";
