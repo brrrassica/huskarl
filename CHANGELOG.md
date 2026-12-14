@@ -4,6 +4,37 @@ All notable changes to huskarl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.2] - 2026-12-14
+
+Automation-facing REST API: scoped API keys, a machine-readable contract,
+and safer mutations for LLM-driven control.
+
+### Added
+
+- Scoped API keys (`read`, `control`, `admin`) in `web.api_key_file`, stored as
+  SHA-256 hashes with per-key expiry, revocation, last-used tracking and
+  request limits. Secrets are returned once.
+- `huskarl api-key create|list|revoke|rotate` plus admin REST endpoints under
+  `/api/keys`.
+- OpenAPI 3.1 document at `/api/openapi.json` and capability discovery at
+  `/api/capabilities`.
+- `/api/v1/...` as a stable alias for the existing `/api/...` routes.
+- `Idempotency-Key` support for mutation retries.
+- `?dry_run=1` previews for control operations and runner lifecycle actions.
+- Optional native HTTPS via `web.tls_cert_file` and `web.tls_key_file`.
+- Automation access audit entries carrying key identity and request ids, plus
+  `X-Request-ID` correlation on responses.
+- Strict `application/json` content-type enforcement for request bodies.
+
+### Changed
+
+- Configuration, setup, reload and runner-discard endpoints now require the
+  `admin` scope.
+- Bearer authentication accepts API keys; the operator token remains an
+  `admin` credential for backwards compatibility.
+
+[0.1.2]: https://github.com/brrrassica/huskarl/releases/tag/v0.1.2
+
 ## [0.1.1] - 2026-12-13
 
 Follow-up fixes after the first release.
