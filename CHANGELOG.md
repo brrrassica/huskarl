@@ -4,6 +4,28 @@ All notable changes to huskarl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- Access view for the complete API-key lifecycle (create, rotate, revoke, with
+  scopes, expiry, rate limit and last use), listening address/port editing, and
+  connected browser sessions with per-session revocation.
+- Audit view backed by `GET /api/audit`.
+- Adopt action for orphaned runner units, and an `unpin` scope action that
+  clears a pin without resuming a paused scope.
+
+### Changed
+
+- Action failures stay visible until dismissed instead of disappearing on the
+  next 5-second refresh.
+- The logs view live-tails the journal, with a pause toggle.
+
+### Fixed
+
+- Rotating an expired API key is refused instead of returning another
+  unusable secret.
+
 ## [0.1.2] - 2026-12-14
 
 Automation-facing REST API: scoped API keys, a machine-readable contract,

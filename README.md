@@ -144,11 +144,11 @@ sudo huskarl web-token --rotate
 
 It binds to `127.0.0.1` by default; add `"lan"`, `"tailscale"` or an explicit address to `web.bind` to reach it remotely (for example `bind = ["127.0.0.1", "lan", "tailscale"]`; `"lan"` resolves to the primary LAN IPv4 at start time). Token auth is required. The server runs inside the root daemon, so treat the token like a root password, and prefer a Tailscale-only bind or TLS on an untrusted LAN.
 
-The dashboard is read-only until you use its controls: unit start/stop/enable/disable, scope pause/pin/drain, and config reload. The web layer never touches systemd itself; it queues commands that the daemon executes between reconcile passes, and every action is written to the audit log.
+The dashboard is read-only until you use its controls: unit start/stop/enable/disable, scope pause/unpause/pin/unpin/drain, and config reload. The web layer never touches systemd itself; it queues commands that the daemon executes between reconcile passes, and every action is written to the audit log.
 
 Runner lifecycle is managed from the same UI: **create** (register with GitHub, install and configure the runner, write the systemd unit, add it to the scope), **activate/deactivate** (enable/start, or stop/disable while staying registered), and **discard permanently** (deregister, remove the unit and runner files, drop it from the config). Create/discard require an admin-scoped `gh` login for the account named in `[web] gh_account`, a pinned `runner_version`, and root access to the runner directories.
 
-The UI also has a raw TOML **config editor** (validated with `config.load` before the live file is replaced, keeping a `.bak`; a successful save also reloads the daemon config) and a read-only **logs** view tailing `journalctl -u huskarl`. Bind/port changes take effect after a restart.
+The UI also has a raw TOML **config editor** (validated with `config.load` before the live file is replaced, keeping a `.bak`; a successful save also reloads the daemon config), a live-tailing **logs** view (`journalctl -u huskarl`, with a pause toggle), an **audit** view over recent authenticated actions, and an **Access** view for API-key lifecycle, the listening address/port, and connected browser sessions (revocable individually). Bind/port changes take effect after a restart.
 
 ### API keys for automation and LLMs
 
@@ -173,7 +173,7 @@ curl -H "Authorization: Bearer hk_..." http://127.0.0.1:6767/api/status
 | `control` | Read plus unit/scope controls, runner create/activate/deactivate, job/operation cancel, budget refresh |
 | `admin` | Everything, including runner discard (and its preview), config/setup writes, reloads, and API key management |
 
-Keys are rate-limited per minute (`web.api_rate_limit`, overridable per key) and every mutation is audited with the key identity. `GET /api/openapi.json` describes the API and `GET /api/capabilities` reports scopes, limits and features. Mutating requests may send an `Idempotency-Key` header to make retries safe, are capped by `web.api_max_concurrent`, and `?dry_run=1` previews control and runner lifecycle actions without submitting them. Long-running work is pollable through both `/api/jobs/{id}` and the uniform `/api/operations/{id}` resource. `/api/v1/...` is an alias for `/api/...`. The operator token still works as an `admin` bearer credential for backwards compatibility.
+Keys are rate-limited per minute (`web.api_rate_limit`, overridable per key) and every mutation is audited with the key identity. `GET /api/openapi.json` describes the API and `GET /api/capabilities` reports scopes, limits and features. Mutating requests may send an `Idempotency-Key` header to make retries safe, are capped by `web.api_max_concurrent`, and `?dry_run=1` previews control and runner lifecycle actions without submitting them. Long-running work is pollable through both `/api/jobs/{id}` and the uniform `/api/operations/{id}` resource. `/api/v1/...` is an alias for `/api/...`. The operator token still works as an `admin` bearer credential for backwards compatibility. The Access view exposes the key lifecycle in the browser, along with the listening address/port and connected sessions (`GET /api/clients`), where an admin can revoke another session.
 
 Discarding a runner is two-phase: `POST /api/runners/{unit}/discard/preview` returns a short-lived (120 s), one-time `confirmation_token`, which must be supplied as `?confirmation_token=...` (or `X-Confirmation-Token`) together with `?confirm=<runner name>` on the `DELETE`.
 
