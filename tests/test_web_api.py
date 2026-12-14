@@ -493,6 +493,12 @@ def test_discard_requires_confirmation_and_token():
         assert status == 428
 
         token = _discard_token(base, unit, auth)
+        # A mismatched name is rejected without burning the token.
+        status, _, _ = _req(
+            base, "DELETE",
+            f"/api/runners/{unit}?confirm=wrong&confirmation_token={token}",
+            headers=auth)
+        assert status == 400
         status, _, _ = _req(
             base, "DELETE",
             f"/api/runners/{unit}?confirm=runner&confirmation_token={token}",
@@ -504,6 +510,25 @@ def test_discard_requires_confirmation_and_token():
             f"/api/runners/{unit}?confirm=runner&confirmation_token={token}",
             headers=auth)
         assert status == 428
+    finally:
+        srv.stop()
+
+
+def test_discard_preview_requires_admin():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp, jobs=_FakeJobs(), runner_ops=_FakeRunnerOps())
+    _, control_key = _api_key(cfg, ("control",))
+    _, admin_key = _api_key(cfg, ("admin",))
+    unit = "actions.runner.owner-repo.runner.service"
+    try:
+        status, _, _ = _req(
+            base, "POST", f"/api/runners/{unit}/discard/preview", {},
+            headers={"Authorization": f"Bearer {control_key}"})
+        assert status == 403
+        status, _, _ = _req(
+            base, "POST", f"/api/runners/{unit}/discard/preview", {},
+            headers={"Authorization": f"Bearer {admin_key}"})
+        assert status == 200
     finally:
         srv.stop()
 
@@ -843,6 +868,29 @@ def test_idempotent_replay_requires_a_valid_key():
         srv.stop()
 
 
+def test_idempotent_replay_requires_csrf_for_sessions():
+    tmp = tempfile.mkdtemp()
+    calls: list[tuple[str, dict]] = []
+    cfg, srv, base = _start(tmp, control=_fake_control(calls))
+    try:
+        status, headers, body = _req(base, "POST", "/api/login",
+                                    {"token": _token(cfg)})
+        assert status == 200
+        cookie = headers["Set-Cookie"].split(";", 1)[0]
+        csrf = json.loads(body)["csrf"]
+        replay = {"Cookie": cookie, "Idempotency-Key": "pause-once"}
+        status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {},
+                            headers={**replay, "X-CSRF-Token": csrf})
+        assert status == 200
+        # Same cookie and idempotency key, but no CSRF proof: not a replay.
+        status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {},
+                            headers=replay)
+        assert status == 403
+        assert calls == [("pause_scope", {"scope": "s"})]
+    finally:
+        srv.stop()
+
+
 def test_concurrent_mutations_are_capped():
     tmp = tempfile.mkdtemp()
     entered = threading.Event()
@@ -867,10 +915,12 @@ def test_concurrent_mutations_are_capped():
     thread.start()
     try:
         assert entered.wait(5)
-        status, _, body = _req(base, "POST", "/api/scopes/s/resume", {},
-                               headers=auth)
+        status, headers, body = _req(base, "POST", "/api/scopes/s/resume", {},
+                                     headers=auth)
         assert status == 429
         assert json.loads(body)["code"] == "busy"
+        assert headers.get("X-Request-ID")
+        assert json.loads(body)["request_id"] == headers["X-Request-ID"]
         gate.set()
         thread.join(5)
         assert first == [200]
@@ -982,11 +1032,18 @@ def test_request_id_openapi_and_capabilities():
         assert spec["openapi"].startswith("3.1")
         assert "bearerAuth" in spec["components"]["securitySchemes"]
         assert "/api/keys" in spec["paths"]
+        for path, item in spec["paths"].items():
+            for name in re.findall(r"\{([^}]+)\}", path):
+                params = item.get("parameters", [])
+                assert any(p["name"] == name and p["in"] == "path"
+                           and p["required"] for p in params), path
 
         status, _, body = _req(base, "GET", "/api/capabilities", headers=auth)
         assert status == 200
         caps = json.loads(body)
         assert caps["scopes"] == ["read", "control", "admin"]
+        assert caps["features"]["confirmation_tokens"] is True
+        assert caps["api_max_concurrent"] == 4
 
         status, _, _ = _req(base, "GET", "/api/openapi.json")
         assert status == 401

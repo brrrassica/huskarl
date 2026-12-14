@@ -102,7 +102,9 @@ def _credential_valid(ctx, headers) -> bool:
             return True
         return ctx.api_keys is not None and ctx.api_keys.verify(bearer) is not None
     sid = _cookie_session(headers)
-    return bool(ctx.sessions.csrf_for(sid))
+    # A replay is a mutation, so it must carry the same CSRF proof as the
+    # original request; a bare cookie is not enough.
+    return bool(sid and ctx.sessions.csrf_ok(sid, headers.get("X-CSRF-Token")))
 
 
 class Context:
@@ -189,9 +191,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         mutating = method in ("POST", "PUT", "PATCH", "DELETE")
         if mutating and not self.ctx.mutations.acquire():
+            rid = api.request_id(self.headers)
             self._send(api.json_response(
-                429, {"error": "too many concurrent mutations", "code": "busy"},
-                [("Retry-After", "1")]))
+                429, {"error": "too many concurrent mutations", "code": "busy",
+                      "request_id": rid},
+                [("Retry-After", "1"), ("X-Request-ID", rid)]))
             return
         try:
             self._dispatch_inner(method)
@@ -210,8 +214,11 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if len(idem_raw) > 128:
             idem_raw = ""
         # Scope the key to the operation so one id cannot replay a different
-        # endpoint's response.
-        idem = (f"{method} {parsed.path}?{parsed.query}:{idem_raw}"
+        # endpoint's response. The /api/v1 alias names the same operation.
+        idem_path = parsed.path
+        if idem_path.startswith("/api/v1/"):
+            idem_path = "/api/" + idem_path[len("/api/v1/"):]
+        idem = (f"{method} {idem_path}?{parsed.query}:{idem_raw}"
                 if idem_raw else "")
         actor = _actor_fingerprint(self.headers)
         if (idem and method in ("POST", "PUT", "DELETE")

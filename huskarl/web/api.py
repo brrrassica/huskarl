@@ -60,7 +60,8 @@ def _error(status: int, message: str, code: str | None = None,
     return json_response(status, obj, headers)
 
 
-def _request_id(headers) -> str:
+def request_id(headers) -> str:
+    """Sanitized caller-supplied request id, or a fresh one."""
     raw = headers.get("X-Request-ID", "") or ""
     clean = "".join(c for c in raw if c.isalnum() or c in "-._")[:128]
     return clean or uuid.uuid4().hex
@@ -178,7 +179,8 @@ def _required_scope(method: str, path: str) -> str | None:
     if path.startswith("/api/config") or path in (
             "/api/system/daemon-reload", "/api/config/reload"):
         return "admin"
-    if path.startswith("/api/runners/") and method == "DELETE":
+    if path.startswith("/api/runners/") and (
+            method == "DELETE" or path.endswith("/discard/preview")):
         return "admin"
     if path in ("/api/logout", "/api/session"):
         return "read"
@@ -212,7 +214,7 @@ _KNOWN = {
 def handle(ctx, method: str, path: str, query: str, body: bytes,
            headers, client_ip: str) -> Response | None:
     """Route an API request; None means "not an API path, serve static"."""
-    _REQUEST_ID.set(_request_id(headers))
+    _REQUEST_ID.set(request_id(headers))
     _DRY_RUN.set(urllib.parse.parse_qs(query).get(
         "dry_run", ["0"])[0].lower() in ("1", "true", "yes"))
     # /api/v1 is the stable alias; /api stays for the existing SPA and clients.
@@ -260,9 +262,19 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
             "version": __version__,
             "scopes": list(API_SCOPES),
             "api_rate_limit": ctx.config.web.api_rate_limit,
+            "api_max_concurrent": ctx.config.web.api_max_concurrent,
             "auth": ["bearer", "session"],
-            "features": {"api_keys": True, "openapi": True,
-                         "idempotency": True},
+            "features": {
+                "api_keys": True,
+                "openapi": True,
+                "idempotency": True,
+                "dry_run": True,
+                "operations": True,
+                "confirmation_tokens": True,
+                "versioned_alias": "/api/v1",
+                "tls": bool(ctx.config.web.tls_cert_file
+                            and ctx.config.web.tls_key_file),
+            },
         })
     if path == "/api/keys":
         if method == "GET":
@@ -796,6 +808,10 @@ def _discard_runner(ctx, unit: str, confirm: str, token: str,
         return _jobs_unavailable()
     if not confirm:
         return json_response(400, {"error": "confirm=<runner name> is required"})
+    name = runner_name_from_unit(unit)
+    if not name or confirm != name:
+        return json_response(
+            400, {"error": "confirmation must exactly match the runner name"})
     if _DRY_RUN.get():
         return json_response(200, {"ok": True, "dry_run": True,
                                    "action": "discard", "unit": unit,
