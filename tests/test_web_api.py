@@ -782,6 +782,28 @@ def test_idempotency_key_replays_mutation():
         srv.stop()
 
 
+def test_idempotent_replay_requires_a_valid_key():
+    tmp = tempfile.mkdtemp()
+    calls: list[tuple[str, dict]] = []
+    cfg, srv, base = _start(tmp, control=_fake_control(calls))
+    record, secret = _api_key(cfg, ("control",))
+    headers = {"Authorization": f"Bearer {secret}",
+               "Idempotency-Key": "pause-once"}
+    try:
+        status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {},
+                            headers=headers)
+        assert status == 200
+        from huskarl.web.auth import ApiKeyStore
+
+        ApiKeyStore(cfg.web.api_key_file).revoke(record["id"])
+        status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {},
+                            headers=headers)
+        assert status == 401
+        assert calls == [("pause_scope", {"scope": "s"})]
+    finally:
+        srv.stop()
+
+
 def test_dry_run_previews_without_submitting():
     tmp = tempfile.mkdtemp()
     calls: list[tuple[str, dict]] = []

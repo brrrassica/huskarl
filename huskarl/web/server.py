@@ -24,11 +24,13 @@ from .. import log
 from ..config import Config
 from . import api
 from .auth import (
+    SESSION_COOKIE,
     ApiKeyStore,
     LoginLimiter,
     RequestLimiter,
     SessionStore,
     load_or_create_token,
+    token_ok,
 )
 
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -75,6 +77,30 @@ def _actor_fingerprint(headers) -> str:
     raw = (headers.get("Authorization", "")
            or headers.get("Cookie", "") or "")
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _cookie_session(headers) -> str | None:
+    for part in (headers.get("Cookie", "") or "").split(";"):
+        name, sep, value = part.strip().partition("=")
+        if sep and name == SESSION_COOKIE:
+            return value
+    return None
+
+
+def _credential_valid(ctx, headers) -> bool:
+    """Re-check auth before replaying a cached mutation response.
+
+    A revoked key must not keep replaying an old success, so the cache is only
+    consulted while the presented credential still authenticates.
+    """
+    raw = headers.get("Authorization", "") or ""
+    if raw.lower().startswith("bearer "):
+        bearer = raw[7:].strip()
+        if token_ok(ctx.token, bearer):
+            return True
+        return ctx.api_keys is not None and ctx.api_keys.verify(bearer) is not None
+    sid = _cookie_session(headers)
+    return bool(ctx.sessions.csrf_for(sid))
 
 
 class Context:
@@ -170,7 +196,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         idem = (f"{method} {parsed.path}?{parsed.query}:{idem_raw}"
                 if idem_raw else "")
         actor = _actor_fingerprint(self.headers)
-        if idem and method in ("POST", "PUT", "DELETE"):
+        if (idem and method in ("POST", "PUT", "DELETE")
+                and _credential_valid(self.ctx, self.headers)):
             cached = self.ctx.idempotency.get(actor, idem)
             if cached is not None:
                 self._send(cached)
