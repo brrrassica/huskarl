@@ -23,6 +23,8 @@ and safer mutations for LLM-driven control.
 - `?dry_run=1` previews for control operations and runner lifecycle actions.
 - Two-phase confirmation tokens for runner discard: a preview endpoint issues
   a short-lived, one-time token that the destructive request must present.
+- Uniform `/api/operations` resources alongside `/api/jobs`, and a cap on
+  concurrent mutating requests (`web.api_max_concurrent`).
 - Optional native HTTPS via `web.tls_cert_file` and `web.tls_key_file`.
 - Automation access audit entries carrying key identity and request ids, plus
   `X-Request-ID` correlation on responses.
