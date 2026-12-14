@@ -136,10 +136,12 @@ def cmd_api_key_create(args: argparse.Namespace) -> int:
             return 2
         expires_at = time.time() + args.expires_days * 86400
     scopes = args.scope or ["read"]
+    rate_limit = (args.rate_limit if args.rate_limit is not None
+                  else cfg.web.api_rate_limit)
     try:
         record, secret = store.create(
             args.name, scopes, expires_at=expires_at,
-            rate_limit=args.rate_limit or cfg.web.api_rate_limit)
+            rate_limit=rate_limit)
     except ValueError as exc:
         print(f"cannot create API key: {exc}", file=sys.stderr)
         return 2

@@ -36,6 +36,8 @@ All notable changes to huskarl are documented here. The format follows
 - Creating an API key with an expiry in the past (or a non-finite
   `expires_at`/`expires_days`) is rejected instead of storing an unusable key.
 - The session cookie is marked `Secure` when the daemon serves HTTPS directly.
+- `huskarl api-key create --rate-limit 0` is rejected instead of silently
+  falling back to the default.
 - `HEAD` requests are routed like `GET` (without a body) instead of returning
   405 on read endpoints.
 - An installed runner unit can no longer be adopted into a scope with a
