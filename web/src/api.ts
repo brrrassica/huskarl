@@ -45,6 +45,50 @@ export type Job = {
 export type JobAccepted = {
   status: string;
   job: Job;
+  operation_id?: string;
+};
+
+export type ApiKey = {
+  id: string;
+  name: string;
+  scopes: string[];
+  created_at?: number;
+  expires_at?: number | null;
+  revoked_at?: number | null;
+  last_used_at?: number | null;
+  rate_limit?: number;
+};
+
+export type ApiKeyCreated = { ok: boolean; key: ApiKey; secret: string };
+
+export type ClientSession = {
+  id: string;
+  created_at?: number | null;
+  last_seen_at?: number | null;
+  expires_in: number;
+  client_ip?: string;
+  user_agent?: string;
+  current?: boolean;
+};
+
+export type ClientsResponse = {
+  sessions: ClientSession[];
+  active_api_keys: number;
+};
+
+export type AuditEntry = {
+  ts: number;
+  action: string;
+  target?: string;
+  result?: string;
+  client_ip?: string;
+  gh_account?: string;
+  key_id?: string;
+  key_name?: string;
+  request_id?: string;
+  method?: string;
+  route?: string;
+  params?: unknown;
 };
 
 export type Plan = {
@@ -228,7 +272,7 @@ export const api = {
     }),
   controlScope: (
     scope: string,
-    action: "pause" | "resume" | "drain" | "target",
+    action: "pause" | "resume" | "unpin" | "drain" | "target",
     body: Record<string, unknown> = {},
   ) =>
     request<ControlResult>(`/api/scopes/${encodeURIComponent(scope)}/${action}`, {
@@ -281,6 +325,35 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
+  keys: () => request<{ keys: ApiKey[] }>("/api/keys"),
+  createKey: (payload: {
+    name: string;
+    scopes: string[];
+    expires_days?: number;
+    rate_limit?: number;
+  }) =>
+    request<ApiKeyCreated>("/api/keys", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  revokeKey: (id: string) =>
+    request<{ ok: boolean; id: string; revoked: boolean }>(
+      `/api/keys/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
+  rotateKey: (id: string) =>
+    request<ApiKeyCreated>(`/api/keys/${encodeURIComponent(id)}/rotate`, {
+      method: "POST",
+      body: "{}",
+    }),
+  audit: (limit = 100) =>
+    request<{ entries: AuditEntry[] }>(`/api/audit?limit=${limit}`),
+  clients: () => request<ClientsResponse>("/api/clients"),
+  revokeClient: (id: string) =>
+    request<{ ok: boolean; id: string; revoked: boolean }>(
+      `/api/clients/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    ),
   config: () => request<{ path: string; text: string }>("/api/config"),
   saveConfig: (text: string) =>
     request<{ ok: boolean; reload: unknown }>("/api/config", {

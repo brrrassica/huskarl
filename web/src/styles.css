@@ -1473,3 +1473,86 @@ textarea::placeholder {
     letter-spacing: 0.05em;
   }
 }
+
+/* ------------------------------------------------------------- access */
+
+.key-form {
+  margin-bottom: 0.8rem;
+}
+
+.scope-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.scope-picks label {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.scope-picks input {
+  accent-color: var(--accent);
+}
+
+.secret-box {
+  margin-bottom: 0.8rem;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  border-radius: 10px;
+  background: rgba(251, 191, 36, 0.07);
+}
+
+.secret-box p {
+  margin: 0 0 0.5rem;
+  font-size: 0.82rem;
+}
+
+.secret-value {
+  display: block;
+  margin-bottom: 0.55rem;
+  padding: 0.45rem 0.55rem;
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.port-input {
+  flex: 0 0 6rem !important;
+}
+
+.client-agent {
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.log-tools,
+.audit-tools {
+  margin-bottom: 0;
+}
+
+.live-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.error-line.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.error-line.row button {
+  flex: none;
+}

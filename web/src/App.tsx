@@ -15,11 +15,22 @@ import {
 import { Icon } from "./icons";
 import type { IconName } from "./icons";
 import SetupWizard from "./SetupWizard";
+import Access from "./Access";
+import AuditView from "./AuditView";
 
 type UnitAction = "start" | "stop" | "enable" | "disable";
-type ScopeAction = "pause" | "resume" | "drain" | "target";
+type ScopeAction = "pause" | "resume" | "unpin" | "drain" | "target";
 
-const VIEWS = ["overview", "runners", "jobs", "config", "logs", "settings"] as const;
+const VIEWS = [
+  "overview",
+  "runners",
+  "jobs",
+  "config",
+  "logs",
+  "access",
+  "audit",
+  "settings",
+] as const;
 type View = (typeof VIEWS)[number];
 
 const NAV: { label: string; items: { id: View; label: string; icon: IconName }[] }[] = [
@@ -36,6 +47,8 @@ const NAV: { label: string; items: { id: View; label: string; icon: IconName }[]
     items: [
       { id: "config", label: "Configuration", icon: "config" },
       { id: "logs", label: "Logs", icon: "logs" },
+      { id: "audit", label: "Audit", icon: "jobs" },
+      { id: "access", label: "Access", icon: "shield" },
       { id: "settings", label: "Settings", icon: "settings" },
     ],
   },
@@ -47,6 +60,8 @@ const TITLES: Record<View, { title: string; subtitle: string }> = {
   jobs: { title: "Jobs", subtitle: "Provisioning and discard jobs, one at a time." },
   config: { title: "Configuration", subtitle: "Edit huskarl.toml and reload the daemon." },
   logs: { title: "Logs", subtitle: "Recent daemon output from the journal." },
+  access: { title: "Access", subtitle: "API keys, listening address and connected clients." },
+  audit: { title: "Audit log", subtitle: "Recent authenticated actions and their callers." },
   settings: { title: "Settings", subtitle: "Connection, GitHub identity and setup." },
 };
 
@@ -180,7 +195,11 @@ function ScopeCard({
   const paused = override?.paused ?? scope.paused;
   const pinned = override?.pin ?? scope.pinned_target;
   const pinValue = Number(pin);
-  const pinValid = pin !== "" && Number.isInteger(pinValue) && pinValue >= 0;
+  const pinValid =
+    pin !== "" &&
+    Number.isInteger(pinValue) &&
+    pinValue >= 0 &&
+    pinValue <= scope.total_runners;
 
   return (
     <section className="card">
@@ -222,6 +241,7 @@ function ScopeCard({
           onChange={(event) => setPin(event.target.value)}
           placeholder="target"
           inputMode="numeric"
+          max={scope.total_runners}
           aria-label="Pin runner target"
         />
         <button
@@ -232,7 +252,7 @@ function ScopeCard({
           Pin
         </button>
         {pinned !== null && pinned !== undefined ? (
-          <button className="small ghost" onClick={() => onScope(scope.name, "resume")}>
+          <button className="small ghost" onClick={() => onScope(scope.name, "unpin")}>
             Clear
           </button>
         ) : null}
@@ -284,6 +304,80 @@ function ScopeCard({
           </tbody>
         </table>
       </div>
+    </section>
+  );
+}
+
+function OrphanTable({
+  orphans,
+  scopes,
+  onAdopt,
+}: {
+  orphans: string[];
+  scopes: ScopeConfig[];
+  onAdopt: (unit: string, scope: string) => void;
+}) {
+  const [targets, setTargets] = useState<Record<string, string>>({});
+  if (orphans.length === 0) return null;
+  return (
+    <section className="card">
+      <header className="card-head">
+        <div>
+          <h2>Orphaned runners</h2>
+          <span className="muted">
+            Installed units that are not in any scope. Adopt one to manage it again.
+          </span>
+        </div>
+      </header>
+      {scopes.length === 0 ? (
+        <p className="muted">Add a scope before adopting an orphaned runner.</p>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>unit</th>
+                <th>adopt into</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {orphans.map((unit) => {
+                const target = targets[unit] ?? scopes[0]?.name ?? "";
+                return (
+                  <tr key={unit}>
+                    <td className="mono">{unit}</td>
+                    <td>
+                      <select
+                        value={target}
+                        onChange={(event) =>
+                          setTargets({ ...targets, [unit]: event.target.value })
+                        }
+                        aria-label={`Scope for ${unit}`}
+                      >
+                        {scopes.map((entry) => (
+                          <option key={entry.name} value={entry.name}>
+                            {entry.name}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="row-actions">
+                      <button
+                        className="small"
+                        disabled={!target}
+                        onClick={() => onAdopt(unit, target)}
+                      >
+                        Adopt
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
     </section>
   );
 }
@@ -343,7 +437,12 @@ function RunnerTable({
                     <button className="small ghost" onClick={() => onDeactivate(row)}>
                       Deactivate
                     </button>
-                    <button className="small danger" onClick={() => onDiscard(row)}>
+                    <button
+                      className="small danger"
+                      disabled={row.busy}
+                      title={row.busy ? "Runner is busy; wait for the job to finish" : undefined}
+                      onClick={() => onDiscard(row)}
+                    >
                       Discard
                     </button>
                   </td>
@@ -353,11 +452,6 @@ function RunnerTable({
           </table>
         </div>
       )}
-      {orphans.length > 0 ? (
-        <p className="muted orphan-note">
-          Orphaned installed units (not in config): <span className="mono">{orphans.join(", ")}</span>
-        </p>
-      ) : null}
     </section>
   );
 }
@@ -552,6 +646,7 @@ function ConfigEditor() {
 function LogsView() {
   const [text, setText] = useState("");
   const [error, setError] = useState("");
+  const [live, setLive] = useState(true);
 
   const load = useCallback(async () => {
     try {
@@ -567,6 +662,12 @@ function LogsView() {
     void load();
   }, [load]);
 
+  useEffect(() => {
+    if (!live) return;
+    const timer = window.setInterval(() => void load(), 5000);
+    return () => window.clearInterval(timer);
+  }, [live, load]);
+
   return (
     <section className="card">
       <header className="card-head">
@@ -574,9 +675,19 @@ function LogsView() {
           <h2>Daemon log</h2>
           <span className="muted">journalctl -u huskarl · last 300 lines</span>
         </div>
-        <button className="small ghost" onClick={() => void load()}>
-          <Icon name="refresh" size={14} /> Refresh
-        </button>
+        <div className="controls log-tools">
+          <label className="live-toggle">
+            <input
+              type="checkbox"
+              checked={live}
+              onChange={(event) => setLive(event.target.checked)}
+            />
+            Live
+          </label>
+          <button className="small ghost" onClick={() => void load()}>
+            <Icon name="refresh" size={14} /> Refresh
+          </button>
+        </div>
       </header>
       {error ? <p className="error-line">{error}</p> : null}
       <pre className="log-view">{text || (error ? "" : "No log output.")}</pre>
@@ -643,7 +754,8 @@ export default function App() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [setup, setSetup] = useState<SetupResponse | null>(null);
   const [showWizard, setShowWizard] = useState(false);
-  const [error, setError] = useState("");
+  const [pollError, setPollError] = useState("");
+  const [actionError, setActionError] = useState("");
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [view, go] = useHashView();
   const [collapsed, setCollapsed] = useState(
@@ -676,12 +788,12 @@ export default function App() {
       setRunners(nextRunners.configured);
       setOrphans(nextRunners.orphans);
       setJobs(nextJobs.jobs);
-      setError("");
+      setPollError("");
     } catch (exc) {
       if (exc instanceof ApiError && exc.status === 401) {
         setAuthed(false);
       } else {
-        setError(exc instanceof Error ? exc.message : String(exc));
+        setPollError(exc instanceof Error ? exc.message : String(exc));
       }
     }
   }, []);
@@ -692,7 +804,7 @@ export default function App() {
       setSetup(next);
       if (!next.configured) setShowWizard(true);
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      setPollError(exc instanceof Error ? exc.message : String(exc));
     }
   }, []);
 
@@ -736,9 +848,10 @@ export default function App() {
   async function runControl(fn: () => Promise<unknown>) {
     try {
       await fn();
+      setActionError("");
       await refresh();
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      setActionError(exc instanceof Error ? exc.message : String(exc));
     }
   }
 
@@ -749,9 +862,9 @@ export default function App() {
       // published that value, so the reload below cannot show a stale number.
       await api.refreshBudget();
       await refresh();
-      setError("");
+      setActionError("");
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      setActionError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setBudgetBusy(false);
     }
@@ -773,6 +886,10 @@ export default function App() {
 
   function onActivate(row: RunnerRow) {
     void runControl(() => api.activateRunner(row.unit, row.scope));
+  }
+
+  function onAdopt(unit: string, scope: string) {
+    void runControl(() => api.activateRunner(unit, scope));
   }
 
   function onDeactivate(row: RunnerRow) {
@@ -930,7 +1047,16 @@ export default function App() {
           </div>
         </header>
 
-        {error ? <p className="error-line">{error}</p> : null}
+        {actionError ? (
+          <p className="error-line row">
+            <span>{actionError}</span>
+            <button className="small ghost" onClick={() => setActionError("")}>
+              Dismiss
+            </button>
+          </p>
+        ) : pollError ? (
+          <p className="error-line">{pollError}</p>
+        ) : null}
 
         {view === "overview" ? (
           <div className="view">
@@ -1061,6 +1187,11 @@ export default function App() {
               onDeactivate={onDeactivate}
               onDiscard={onDiscard}
             />
+            <OrphanTable
+              orphans={orphans}
+              scopes={daemon?.scopes ?? []}
+              onAdopt={onAdopt}
+            />
             <Jobs jobs={jobs.slice(0, 5)} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
           </div>
         ) : null}
@@ -1096,6 +1227,22 @@ export default function App() {
         {view === "logs" ? (
           <div className="view">
             <LogsView />
+          </div>
+        ) : null}
+
+        {view === "access" ? (
+          <Access
+            setup={setup}
+            onSaved={() => {
+              void loadSetup();
+              void refresh();
+            }}
+          />
+        ) : null}
+
+        {view === "audit" ? (
+          <div className="view">
+            <AuditView />
           </div>
         ) : null}
 
