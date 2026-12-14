@@ -473,6 +473,33 @@ runner_units = ["actions.runner.o.r1.service"]
             assert "bind" in str(exc)
 
 
+def test_tls_cert_and_key_must_be_paired():
+    base = """
+[huskarl]
+[web]
+enabled = true
+{}
+
+[[scope]]
+name = "s"
+kind = "repo"
+repo = "owner/name"
+runner_units = ["actions.runner.o.r1.service"]
+"""
+    for body in ('tls_cert_file = "/tmp/cert.pem"',
+                 'tls_key_file = "/tmp/key.pem"'):
+        try:
+            _load_toml(base.format(body))
+            assert False, f"expected ConfigError for {body}"
+        except ConfigError as exc:
+            assert "tls" in str(exc)
+
+    cfg = _load_toml(base.format(
+        'tls_cert_file = "/tmp/cert.pem"\ntls_key_file = "/tmp/key.pem"'))
+    assert cfg.web.tls_cert_file == "/tmp/cert.pem"
+    assert cfg.web.tls_key_file == "/tmp/key.pem"
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

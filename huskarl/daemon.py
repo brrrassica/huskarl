@@ -154,7 +154,7 @@ class Daemon:
         self._web_server = server
         if addrs:
             log.info("web UI listening on " + ", ".join(
-                f"http://{addr}:{port}" for addr, port in addrs))
+                f"{server.scheme}://{addr}:{port}" for addr, port in addrs))
 
     def stop_web(self) -> None:
         server, self._web_server = self._web_server, None

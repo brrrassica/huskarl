@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import concurrent.futures
+import dataclasses
 import json
 import os
 import re
+import shutil
+import ssl
+import subprocess
 import sys
 import tempfile
 import urllib.error
@@ -690,6 +694,10 @@ def test_api_key_scopes_are_enforced():
         pause = next(e for e in entries if e["action"] == "control:pause_scope")
         assert pause["key_name"] == "test-key"
         assert pause["key_id"]
+        assert any(e["action"] == "api:access" and e["result"] == "authorized"
+                   and e["key_id"] == pause["key_id"] for e in entries)
+        assert any(e["action"] == "api:access" and e["result"] == "denied"
+                   for e in entries)
     finally:
         srv.stop()
 
@@ -770,6 +778,79 @@ def test_idempotency_key_replays_mutation():
                                 headers=headers)
             assert status == 200
         assert calls == [("pause_scope", {"scope": "s"})]
+    finally:
+        srv.stop()
+
+
+def test_dry_run_previews_without_submitting():
+    tmp = tempfile.mkdtemp()
+    calls: list[tuple[str, dict]] = []
+    ops = _FakeRunnerOps()
+    cfg, srv, base = _start(tmp, control=_fake_control(calls), runner_ops=ops)
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    unit = "actions.runner.owner-repo.runner.service"
+    try:
+        status, _, body = _req(base, "POST", "/api/scopes/s/pause?dry_run=1",
+                               {}, headers=auth)
+        assert status == 200
+        assert json.loads(body)["dry_run"] is True
+        assert calls == []
+
+        status, _, _ = _req(base, "POST",
+                            f"/api/units/{unit}/stop?dry_run=1", {},
+                            headers=auth)
+        assert status == 200
+        assert calls == []
+
+        status, _, _ = _req(base, "POST", "/api/scopes/s/target?dry_run=1",
+                            {"target": 99}, headers=auth)
+        assert status == 400
+
+        status, _, _ = _req(base, "POST", "/api/runners?dry_run=1",
+                            {"scope": "s", "name": "r"}, headers=auth)
+        assert status == 200
+        assert ops.calls == []
+    finally:
+        srv.stop()
+
+
+def test_tls_serves_https_when_configured():
+    if not shutil.which("openssl"):
+        return
+    tmp = tempfile.mkdtemp()
+    cert = os.path.join(tmp, "cert.pem")
+    key = os.path.join(tmp, "key.pem")
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", key,
+         "-out", cert, "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1"],
+        check=True, capture_output=True)
+    cfg = _mk_cfg(tmp)
+    cfg = dataclasses.replace(
+        cfg, web=dataclasses.replace(cfg.web, tls_cert_file=cert,
+                                    tls_key_file=key))
+    srv = WebServer(cfg)
+    addrs = srv.start()
+    assert addrs
+    host, port = addrs[0]
+    try:
+        assert srv.scheme == "https"
+        ctx = ssl._create_unverified_context()
+        with urllib.request.urlopen(f"https://{host}:{port}/api/healthz",
+                                    context=ctx, timeout=5) as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read())["ok"] is True
+    finally:
+        srv.stop()
+
+
+def test_v1_path_alias():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        status, _, body = _req(base, "GET", "/api/v1/status",
+                               headers={"Authorization": f"Bearer {_token(cfg)}"})
+        assert status == 200
+        assert "daemon" in json.loads(body)
     finally:
         srv.stop()
 

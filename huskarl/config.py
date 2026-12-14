@@ -64,6 +64,8 @@ class Web:
     token_file: str = "/etc/huskarl/web-token"
     api_key_file: str = "/etc/huskarl/api-keys.json"
     api_rate_limit: int = 120
+    tls_cert_file: str = ""
+    tls_key_file: str = ""
     gh_host: str = "github.com"
     gh_account: str = ""
     gh_config_dir: str = ""
@@ -151,6 +153,11 @@ def _web(top: Any, nested: Any) -> Web:
     if gh_config_dir:
         gh_config_dir = os.path.expanduser(gh_config_dir)
 
+    tls_cert = text("tls_cert_file", "", allow_empty=True)
+    tls_key = text("tls_key_file", "", allow_empty=True)
+    if bool(tls_cert) != bool(tls_key):
+        raise ConfigError(
+            "web.tls_cert_file and web.tls_key_file must be set together")
     return Web(
         enabled=enabled,
         bind=tuple(b.strip() for b in bind_raw),
@@ -158,6 +165,8 @@ def _web(top: Any, nested: Any) -> Web:
         token_file=path("token_file", "/etc/huskarl/web-token"),
         api_key_file=path("api_key_file", "/etc/huskarl/api-keys.json"),
         api_rate_limit=_int(raw, "api_rate_limit", 120, 1),
+        tls_cert_file=os.path.expanduser(tls_cert) if tls_cert else "",
+        tls_key_file=os.path.expanduser(tls_key) if tls_key else "",
         gh_host=text("gh_host", "github.com"),
         gh_account=text("gh_account", "", allow_empty=True),
         gh_config_dir=gh_config_dir,

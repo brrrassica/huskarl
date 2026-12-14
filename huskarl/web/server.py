@@ -14,6 +14,7 @@ import http.server
 import mimetypes
 import os
 import socket
+import ssl
 import subprocess
 import threading
 import time
@@ -161,9 +162,13 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(api.json_response(413, {"error": "request body too large"}))
             return
         client_ip = self.client_address[0] if self.client_address else ""
-        idem = (self.headers.get("Idempotency-Key", "") or "").strip()
-        if len(idem) > 128:
-            idem = ""
+        idem_raw = (self.headers.get("Idempotency-Key", "") or "").strip()
+        if len(idem_raw) > 128:
+            idem_raw = ""
+        # Scope the key to the operation so one id cannot replay a different
+        # endpoint's response.
+        idem = (f"{method} {parsed.path}?{parsed.query}:{idem_raw}"
+                if idem_raw else "")
         actor = _actor_fingerprint(self.headers)
         if idem and method in ("POST", "PUT", "DELETE"):
             cached = self.ctx.idempotency.get(actor, idem)
@@ -300,6 +305,11 @@ class WebServer:
     def addresses(self) -> list[tuple[str, int]]:
         return [srv.server_address[:2] for srv in self._servers]  # type: ignore[misc]
 
+    @property
+    def scheme(self) -> str:
+        web = self._get_config().web
+        return "https" if web.tls_cert_file and web.tls_key_file else "http"
+
     @staticmethod
     def _bind_addrs(bind: tuple[str, ...]) -> list[str]:
         out: list[str] = []
@@ -330,10 +340,22 @@ class WebServer:
                       self.budget_refresh, api_keys=self.api_keys,
                       api_limiter=self.api_limiter)
         port = self.config.web.port
+        tls_ctx: ssl.SSLContext | None = None
+        if self.config.web.tls_cert_file and self.config.web.tls_key_file:
+            try:
+                tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+                tls_ctx.load_cert_chain(self.config.web.tls_cert_file,
+                                       self.config.web.tls_key_file)
+            except (OSError, ssl.SSLError) as exc:
+                log.error(f"web: cannot load TLS certificate: {exc}")
+                return []
         for addr in self._bind_addrs(self.config.web.bind):
             cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer
             try:
                 srv = cls((addr, port), _Handler)
+                if tls_ctx is not None:
+                    srv.socket = tls_ctx.wrap_socket(srv.socket,
+                                                    server_side=True)
             except OSError as exc:
                 log.error(f"web: cannot bind {addr}:{port}: {exc}")
                 continue

@@ -224,6 +224,16 @@ class ApiKeyStore:
                         or not all(isinstance(s, str) and s in API_SCOPES
                                    for s in scopes)):
                     continue
+                expires = entry.get("expires_at")
+                if expires is not None and (
+                        isinstance(expires, bool)
+                        or not isinstance(expires, (int, float))):
+                    continue  # fail closed on a malformed timestamp
+                rate = entry.get("rate_limit")
+                if rate is not None and (
+                        isinstance(rate, bool) or not isinstance(rate, int)
+                        or rate < 1):
+                    continue
                 keys[key_id] = entry
         self._keys = keys
 

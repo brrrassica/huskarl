@@ -25,6 +25,7 @@ from .auth import API_SCOPES, SESSION_COOKIE, ApiKey, token_ok
 from .provision import ProvisionError, runner_name_from_unit
 
 _REQUEST_ID: ContextVar[str] = ContextVar("huskarl_request_id", default="")
+_DRY_RUN: ContextVar[bool] = ContextVar("huskarl_dry_run", default=False)
 
 
 @dataclass
@@ -211,6 +212,11 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
            headers, client_ip: str) -> Response | None:
     """Route an API request; None means "not an API path, serve static"."""
     _REQUEST_ID.set(_request_id(headers))
+    _DRY_RUN.set(urllib.parse.parse_qs(query).get(
+        "dry_run", ["0"])[0].lower() in ("1", "true", "yes"))
+    # /api/v1 is the stable alias; /api stays for the existing SPA and clients.
+    if path.startswith("/api/v1/"):
+        path = "/api/" + path[len("/api/v1/"):]
     if (path.startswith("/api/") and method in ("POST", "PUT", "PATCH", "DELETE")
             and body):
         ctype = (headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
@@ -235,7 +241,16 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
     kind, sid = auth.kind, auth.sid
     required = _required_scope(method, path)
     if required and not _allows(auth.scopes, required):
+        if auth.kind == "bearer":
+            audit.record(ctx.audit_file, "api:access", target=path,
+                         result="denied", client_ip=client_ip,
+                         method=method, route=path, **_actor(auth))
         return _error(403, f"{required} scope required", "forbidden")
+    if auth.kind == "bearer":
+        # Browser sessions poll constantly; record automation access only.
+        audit.record(ctx.audit_file, "api:access", target=path,
+                     result="authorized", client_ip=client_ip,
+                     method=method, route=path, **_actor(auth))
 
     if path == "/api/openapi.json" and method in ("GET", "HEAD"):
         return json_response(200, openapi.spec())
@@ -592,11 +607,35 @@ def _json_body(body: bytes) -> dict | Response:
     return data
 
 
+def _preview_control(ctx, kind: str, params: dict) -> Response:
+    """Validate a control request without submitting it to the daemon."""
+    unit = params.get("unit")
+    if kind.endswith("_unit"):
+        known = {u for scope in ctx.config.scopes for u in scope.runner_units}
+        if unit not in known:
+            return json_response(400, {"error": f"unknown runner unit: {unit!r}"})
+    if kind.endswith("_scope") or kind == "set_scope_target":
+        try:
+            scope = ctx.config.scope_by_name(params.get("scope"))
+        except KeyError:
+            return json_response(400, {"error": "unknown scope"})
+        if kind == "set_scope_target":
+            target = params.get("target")
+            if (isinstance(target, bool) or not isinstance(target, int)
+                    or not 0 <= target <= scope.total_runners):
+                return json_response(400, {
+                    "error": f"target must be between 0 and {scope.total_runners}"})
+    return json_response(200, {"ok": True, "dry_run": True, "kind": kind,
+                               "params": params})
+
+
 def _control(ctx, kind: str, client_ip: str, params: dict,
              auth: Auth | None = None) -> Response:
     """Submit a mutation to the daemon and wait briefly for its result."""
     target = params.get("unit") or params.get("scope") or ""
     actor = _actor(auth) if auth is not None else {}
+    if _DRY_RUN.get():
+        return _preview_control(ctx, kind, params)
     if ctx.control is None:
         return json_response(503, {"error": "control API unavailable"})
     future = ctx.control(kind, **params)
@@ -655,6 +694,10 @@ def _create_runner(ctx, body: bytes, client_ip: str,
         return json_response(400, {"error": "name is required"})
     if not isinstance(labels, list):
         return json_response(400, {"error": "labels must be a list"})
+    if _DRY_RUN.get():
+        return json_response(200, {"ok": True, "dry_run": True,
+                                   "action": "create", "scope": scope,
+                                   "name": name, "labels": labels})
     try:
         job = ctx.runner_ops.create(scope, name, labels)
     except ProvisionError as exc:
@@ -683,6 +726,10 @@ def _activate_runner(ctx, unit: str, body: bytes, client_ip: str,
     name = runner_name_from_unit(unit)
     if not name:
         return json_response(400, {"error": "cannot derive runner name from unit"})
+    if _DRY_RUN.get():
+        return json_response(200, {"ok": True, "dry_run": True,
+                                   "action": "activate", "unit": unit,
+                                   "scope": scope, "labels": labels})
     try:
         job = ctx.runner_ops.activate(scope, name, labels)
     except ProvisionError as exc:
@@ -705,6 +752,10 @@ def _discard_runner(ctx, unit: str, confirm: str, client_ip: str,
         return _jobs_unavailable()
     if not confirm:
         return json_response(400, {"error": "confirm=<runner name> is required"})
+    if _DRY_RUN.get():
+        return json_response(200, {"ok": True, "dry_run": True,
+                                   "action": "discard", "unit": unit,
+                                   "confirm": confirm})
     job = ctx.runner_ops.discard(unit, confirm)
     _audit_job(ctx, "job:discard", unit, client_ip, {"confirm": confirm}, auth)
     return _job_accepted(job)
