@@ -138,6 +138,7 @@ def test_login_cookie_csrf_and_logout():
         assert csrf
         set_cookie = headers.get("Set-Cookie", "")
         assert "HttpOnly" in set_cookie and "SameSite=Strict" in set_cookie
+        assert "Secure" not in set_cookie, "plain HTTP must not force Secure"
         cookie = set_cookie.split(";", 1)[0]
 
         status, _, _ = _req(base, "GET", "/api/status", headers={"Cookie": cookie})
@@ -870,6 +871,19 @@ def test_api_key_admin_endpoints_and_secret_once():
         assert "hash" not in created["key"]
         key_id = created["key"]["id"]
 
+        status, _, _ = _req(base, "POST", "/api/keys",
+                            {"name": "stale", "scopes": ["read"],
+                             "expires_at": 1.0}, headers=auth)
+        assert status == 400
+        status, _, _ = _req(base, "POST", "/api/keys",
+                            {"name": "bad", "scopes": ["read"],
+                             "expires_days": -1}, headers=auth)
+        assert status == 400
+        status, _, _ = _req(base, "POST", "/api/keys",
+                            {"name": "nan", "scopes": ["read"],
+                             "expires_days": float("nan")}, headers=auth)
+        assert status == 400
+
         status, _, _ = _req(base, "GET", "/api/status",
                             headers={"Authorization": f"Bearer {created['secret']}"})
         assert status == 200
@@ -1047,6 +1061,13 @@ def test_tls_serves_https_when_configured():
                                     context=ctx, timeout=5) as resp:
             assert resp.status == 200
             assert json.loads(resp.read())["ok"] is True
+        # A login over direct TLS marks the session cookie Secure.
+        req = urllib.request.Request(
+            f"https://{host}:{port}/api/login",
+            data=json.dumps({"token": _token(cfg)}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, context=ctx, timeout=5) as resp:
+            assert "Secure" in resp.headers.get("Set-Cookie", "")
     finally:
         srv.stop()
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import math
 import subprocess
 import time
 import urllib.parse
@@ -441,6 +442,11 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
     return json_response(404, {"error": "not found"})
 
 
+def _serves_tls(ctx) -> bool:
+    web = ctx.config.web
+    return bool(web.tls_cert_file and web.tls_key_file)
+
+
 def _login(ctx, body: bytes, client_ip: str, headers=None) -> Response:
     if ctx.limiter.blocked(client_ip):
         audit.record(ctx.audit_file, "login", result="throttled",
@@ -463,9 +469,11 @@ def _login(ctx, body: bytes, client_ip: str, headers=None) -> Response:
                                    user_agent=user_agent)
     audit.record(ctx.audit_file, "login", result="ok", client_ip=client_ip,
                  gh_account=ctx.config.web.gh_account)
-    # No `Secure` attribute: the default deployment is plain HTTP on a LAN or
-    # Tailscale address. Front the daemon with TLS if the network is untrusted.
-    cookie = f"{SESSION_COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/"
+    # Mark the cookie `Secure` only when the daemon itself serves TLS. The
+    # default deployment is plain HTTP on a LAN or Tailscale address; behind
+    # a TLS-terminating proxy the daemon cannot know the browser's scheme.
+    secure = "; Secure" if _serves_tls(ctx) else ""
+    cookie = f"{SESSION_COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/{secure}"
     return json_response(200, {"ok": True, "csrf": csrf},
                          headers=[("Set-Cookie", cookie)])
 
@@ -475,7 +483,9 @@ def _logout(ctx, kind: str, sid: str | None, client_ip: str) -> Response:
         ctx.sessions.drop(sid)
     audit.record(ctx.audit_file, "logout", client_ip=client_ip,
                  gh_account=ctx.config.web.gh_account)
-    cookie = f"{SESSION_COOKIE}=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/"
+    secure = "; Secure" if _serves_tls(ctx) else ""
+    cookie = (f"{SESSION_COOKIE}=; Max-Age=0; HttpOnly; SameSite=Strict; "
+              f"Path=/{secure}")
     return json_response(200, {"ok": True}, headers=[("Set-Cookie", cookie)])
 
 
@@ -909,15 +919,19 @@ def _create_key(ctx, body: bytes, client_ip: str, auth: Auth) -> Response:
         return json_response(400, {"error": "scopes must be a list of strings"})
     expires_at = data.get("expires_at")
     if expires_at is not None and (isinstance(expires_at, bool)
-                                   or not isinstance(expires_at, (int, float))):
+                                   or not isinstance(expires_at, (int, float))
+                                   or not math.isfinite(expires_at)):
         return json_response(400, {"error": "expires_at must be an epoch timestamp"})
     expires_days = data.get("expires_days")
     if expires_days is not None:
         if (isinstance(expires_days, bool)
                 or not isinstance(expires_days, (int, float))
+                or not math.isfinite(expires_days)
                 or expires_days <= 0):
             return json_response(400, {"error": "expires_days must be positive"})
         expires_at = time.time() + float(expires_days) * 86400
+    if expires_at is not None and expires_at <= time.time():
+        return json_response(400, {"error": "expires_at must be in the future"})
     rate_limit = data.get("rate_limit", ctx.config.web.api_rate_limit)
     if isinstance(rate_limit, bool) or not isinstance(rate_limit, int):
         return json_response(400, {"error": "rate_limit must be an integer"})
