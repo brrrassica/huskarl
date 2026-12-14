@@ -179,7 +179,7 @@ def cmd_api_key_rotate(args: argparse.Namespace) -> int:
     _, store = _key_store(args)
     rotated = store.rotate(args.id)
     if rotated is None:
-        print(f"unknown or revoked API key: {args.id}", file=sys.stderr)
+        print(f"unknown, revoked or expired API key: {args.id}", file=sys.stderr)
         return 2
     record, secret = rotated
     print(f"id:     {record['id']}")

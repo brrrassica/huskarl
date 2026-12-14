@@ -347,6 +347,45 @@ def _fake_control(calls):
     return control
 
 
+def test_client_sessions_can_be_listed_and_revoked():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        def login():
+            status, headers, body = _req(base, "POST", "/api/login",
+                                        {"token": _token(cfg)})
+            assert status == 200
+            return (headers["Set-Cookie"].split(";", 1)[0],
+                    json.loads(body)["csrf"])
+
+        cookie1, _ = login()
+        cookie2, csrf2 = login()
+        status, _, body = _req(base, "GET", "/api/clients",
+                               headers={"Cookie": cookie2})
+        assert status == 200
+        data = json.loads(body)
+        assert len(data["sessions"]) == 2
+        assert sum(1 for s in data["sessions"] if s["current"]) == 1
+        assert data["active_api_keys"] == 0
+
+        current = next(s for s in data["sessions"] if s["current"])
+        status, _, _ = _req(base, "DELETE", f"/api/clients/{current['id']}",
+                            headers={"Cookie": cookie2,
+                                     "X-CSRF-Token": csrf2})
+        assert status == 400
+
+        other = next(s for s in data["sessions"] if not s["current"])
+        status, _, _ = _req(base, "DELETE", f"/api/clients/{other['id']}",
+                            headers={"Cookie": cookie2,
+                                     "X-CSRF-Token": csrf2})
+        assert status == 200
+        status, _, _ = _req(base, "GET", "/api/session",
+                            headers={"Cookie": cookie1})
+        assert status == 401
+    finally:
+        srv.stop()
+
+
 def test_control_routes_submit_daemon_commands():
     tmp = tempfile.mkdtemp()
     calls: list[tuple[str, dict]] = []
@@ -360,12 +399,15 @@ def test_control_routes_submit_daemon_commands():
         assert status == 200
         status, _, _ = _req(base, "POST", "/api/scopes/s/target", {"target": 2}, headers=auth)
         assert status == 200
+        status, _, _ = _req(base, "POST", "/api/scopes/s/unpin", {}, headers=auth)
+        assert status == 200
         status, _, _ = _req(base, "POST", "/api/config/reload", {}, headers=auth)
         assert status == 200
         assert calls == [
             ("stop_unit", {"unit": unit}),
             ("pause_scope", {"scope": "s"}),
             ("set_scope_target", {"scope": "s", "target": 2}),
+            ("unpin_scope", {"scope": "s"}),
             ("reload_config", {}),
         ]
         with open(cfg.web.audit_file, encoding="utf-8") as fh:

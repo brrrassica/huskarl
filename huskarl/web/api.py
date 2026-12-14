@@ -174,6 +174,8 @@ def _required_scope(method: str, path: str) -> str | None:
     """Minimum scope for a route; None means auth is enough."""
     if path.startswith("/api/keys"):
         return "admin"
+    if path.startswith("/api/clients"):
+        return "admin"
     if path.startswith("/api/setup") or path.startswith("/api/gh/accounts"):
         return "admin"
     if path.startswith("/api/config") or path in (
@@ -207,6 +209,7 @@ _KNOWN = {
     "/api/openapi.json": {"GET"},
     "/api/capabilities": {"GET"},
     "/api/keys": {"GET", "POST"},
+    "/api/clients": {"GET"},
     "/api/operations": {"GET"},
 }
 
@@ -234,7 +237,7 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
     if path == "/api/login":
         if method != "POST":
             return json_response(405, {"error": "method not allowed"})
-        return _login(ctx, body, client_ip)
+        return _login(ctx, body, client_ip, headers)
     if not path.startswith("/api/"):
         return None
 
@@ -281,6 +284,13 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
             return _list_keys(ctx)
         if method == "POST":
             return _create_key(ctx, body, client_ip, auth)
+    if path == "/api/clients" and method == "GET":
+        return _list_clients(ctx, auth)
+    if path.startswith("/api/clients/") and method == "DELETE":
+        parts = path.split("/")
+        if len(parts) == 4:
+            return _revoke_client(ctx, urllib.parse.unquote(parts[3]),
+                                  client_ip, auth)
     if path.startswith("/api/keys/"):
         parts = path.split("/")
         if len(parts) == 4 and method == "DELETE":
@@ -349,7 +359,7 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
         if len(parts) == 5:
             scope = urllib.parse.unquote(parts[3])
             action = parts[4]
-            if action in ("pause", "resume", "drain"):
+            if action in ("pause", "resume", "unpin", "drain"):
                 return _control(ctx, f"{action}_scope", client_ip,
                                 {"scope": scope}, auth)
             if action == "target":
@@ -429,7 +439,7 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
     return json_response(404, {"error": "not found"})
 
 
-def _login(ctx, body: bytes, client_ip: str) -> Response:
+def _login(ctx, body: bytes, client_ip: str, headers=None) -> Response:
     if ctx.limiter.blocked(client_ip):
         audit.record(ctx.audit_file, "login", result="throttled",
                      client_ip=client_ip, gh_account=ctx.config.web.gh_account)
@@ -446,7 +456,9 @@ def _login(ctx, body: bytes, client_ip: str) -> Response:
         return json_response(401, {"error": "invalid token"})
 
     ctx.limiter.reset(client_ip)
-    sid, csrf = ctx.sessions.create()
+    user_agent = (headers.get("User-Agent", "") if headers else "")
+    sid, csrf = ctx.sessions.create(client_ip=client_ip,
+                                   user_agent=user_agent)
     audit.record(ctx.audit_file, "login", result="ok", client_ip=client_ip,
                  gh_account=ctx.config.web.gh_account)
     # No `Secure` attribute: the default deployment is plain HTTP on a LAN or
@@ -935,9 +947,38 @@ def _rotate_key(ctx, key_id: str, client_ip: str, auth: Auth) -> Response:
         return _keys_unavailable()
     rotated = ctx.api_keys.rotate(key_id)
     if rotated is None:
-        return json_response(404, {"error": "unknown or revoked API key"})
+        return json_response(404, {"error": "unknown, revoked or expired API key"})
     record, secret = rotated
     audit.record(ctx.audit_file, "apikey:rotate", target=key_id,
                  client_ip=client_ip, gh_account=ctx.config.web.gh_account,
                  **_actor(auth))
     return json_response(200, {"ok": True, "key": record, "secret": secret})
+
+
+def _list_clients(ctx, auth: Auth) -> Response:
+    sessions = ctx.sessions.list()
+    current = ctx.sessions.client_id(auth.sid) if auth.sid else None
+    for entry in sessions:
+        entry["current"] = entry["id"] == current
+    now = time.time()
+    keys = ctx.api_keys.list() if ctx.api_keys else []
+    active_keys = sum(
+        1 for key in keys
+        if not key.get("revoked_at")
+        and (key.get("expires_at") is None or key["expires_at"] > now))
+    return json_response(200, {"sessions": sessions,
+                               "active_api_keys": active_keys})
+
+
+def _revoke_client(ctx, client_id: str, client_ip: str,
+                   auth: Auth) -> Response:
+    current = ctx.sessions.client_id(auth.sid) if auth.sid else None
+    if client_id == current:
+        return json_response(
+            400, {"error": "cannot revoke the current session; sign out instead"})
+    if not ctx.sessions.revoke(client_id):
+        return json_response(404, {"error": "unknown client"})
+    audit.record(ctx.audit_file, "session:revoke", target=client_id,
+                 client_ip=client_ip, gh_account=ctx.config.web.gh_account,
+                 **_actor(auth))
+    return json_response(200, {"ok": True, "id": client_id, "revoked": True})

@@ -50,6 +50,8 @@ def test_revoke_expiry_and_rotate():
 
     _, expired = store.create("old", ["read"], expires_at=1.0)
     assert store.verify(expired) is None
+    expired_record = next(k for k in store.list() if k["name"] == "old")
+    assert store.rotate(expired_record["id"]) is None
 
     record2, secret2 = store.create("rotate-me", ["read"])
     rotated = store.rotate(record2["id"])

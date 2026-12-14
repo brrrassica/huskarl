@@ -103,7 +103,8 @@ def spec() -> dict:
             "/api/units/{unit}/{action}": {"post": _op(
                 "start, stop, enable or disable a unit", "control", _CONTROL)},
             "/api/scopes/{scope}/{action}": {"post": _op(
-                "pause, resume, drain or target a scope", "control", _CONTROL)},
+                "pause, resume, unpin, drain or target a scope", "control",
+                _CONTROL)},
             "/api/budget": {"get": _op(
                 "GitHub REST budget", "monitor")},
             "/api/budget/refresh": {"post": _op(
@@ -141,6 +142,10 @@ def spec() -> dict:
             "/api/keys/{id}/rotate": {"post": _op(
                 "Replace an API key secret, returning it once", "keys",
                 _ADMIN)},
+            "/api/clients": {"get": _op(
+                "Active browser sessions and API-key counts", "admin", _ADMIN)},
+            "/api/clients/{id}": {"delete": _op(
+                "Revoke a browser session", "admin", _ADMIN)},
         },
         "components": {
             "securitySchemes": {

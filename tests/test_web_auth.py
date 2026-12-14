@@ -40,6 +40,27 @@ def test_session_lifecycle_and_expiry():
     store.drop(sid)
 
 
+def test_session_listing_and_revoke():
+    now = [0.0]
+    store = auth.SessionStore(ttl=10, clock=lambda: now[0])
+    sid1, _ = store.create(client_ip="10.0.0.1", user_agent="ua1")
+    sid2, _ = store.create(client_ip="10.0.0.2", user_agent="ua2")
+    entries = store.list()
+    assert len(entries) == 2
+    assert {e["id"] for e in entries} == {store.client_id(sid1),
+                                         store.client_id(sid2)}
+    assert all("csrf" not in e for e in entries)
+    assert {e["client_ip"] for e in entries} == {"10.0.0.1", "10.0.0.2"}
+
+    target = store.client_id(sid1)
+    assert store.revoke(target)
+    assert not store.revoke(target)
+    assert [e["id"] for e in store.list()] == [store.client_id(sid2)]
+
+    now[0] = 11.0
+    assert store.list() == []
+
+
 def test_login_limiter_blocks_then_expires_and_resets():
     now = [0.0]
     limiter = auth.LoginLimiter(max_failures=3, window=10, clock=lambda: now[0])

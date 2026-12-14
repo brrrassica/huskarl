@@ -322,7 +322,7 @@ class Daemon:
             return {"ok": units.daemon_reload()}
         if kind == "reload_config":
             return self.reload_config()
-        if kind in ("pause_scope", "resume_scope", "drain_scope",
+        if kind in ("pause_scope", "resume_scope", "unpin_scope", "drain_scope",
                     "set_scope_target"):
             return self._scope_command(kind, params)
         raise ValueError(f"unknown command: {kind}")
@@ -355,6 +355,8 @@ class Daemon:
             entry = self._set_override(name, paused=True)
         elif kind == "resume_scope":
             entry = self._set_override(name, paused=None, pin=None)
+        elif kind == "unpin_scope":
+            entry = self._set_override(name, pin=None)
         elif kind == "drain_scope":
             entry = self._set_override(name, pin=planner.floor_for(self.cfg, scope))
         else:

@@ -60,40 +60,85 @@ def token_ok(expected: str, provided: object) -> bool:
     return hmac.compare_digest(expected.encode("utf-8"), provided.encode("utf-8"))
 
 
+def _client_id(sid: str) -> str:
+    """Stable public handle for a session without exposing the cookie."""
+    return hashlib.sha256(sid.encode("utf-8")).hexdigest()[:16]
+
+
 class SessionStore:
-    """In-memory session id -> (csrf token, expiry)."""
+    """In-memory session id -> metadata (csrf token, expiry, client details)."""
 
     def __init__(self, ttl: float = SESSION_TTL, clock=time.monotonic) -> None:
         self._ttl = ttl
         self._clock = clock
         self._lock = threading.Lock()
-        self._sessions: dict[str, tuple[str, float]] = {}
+        self._sessions: dict[str, dict] = {}
 
     def _purge(self, now: float) -> None:
-        for sid in [s for s, (_, exp) in self._sessions.items() if exp <= now]:
+        for sid in [s for s, info in self._sessions.items()
+                    if info["expires"] <= now]:
             del self._sessions[sid]
 
-    def create(self) -> tuple[str, str]:
+    def create(self, client_ip: str = "",
+               user_agent: str = "") -> tuple[str, str]:
         sid = secrets.token_urlsafe(32)
         csrf = secrets.token_urlsafe(32)
+        now = self._clock()
         with self._lock:
-            now = self._clock()
             self._purge(now)
-            self._sessions[sid] = (csrf, now + self._ttl)
+            self._sessions[sid] = {
+                "csrf": csrf,
+                "expires": now + self._ttl,
+                "created_at": time.time(),
+                "last_seen_at": time.time(),
+                "client_ip": client_ip,
+                "user_agent": user_agent[:300],
+            }
         return sid, csrf
 
     def csrf_for(self, sid: str | None) -> str | None:
         if not sid:
             return None
         with self._lock:
-            self._purge(self._clock())
+            now = self._clock()
+            self._purge(now)
             hit = self._sessions.get(sid)
-            return hit[0] if hit else None
+            if hit is None:
+                return None
+            hit["last_seen_at"] = time.time()
+            return hit["csrf"]
 
     def csrf_ok(self, sid: str | None, csrf: object) -> bool:
         expected = self.csrf_for(sid)
         return (bool(expected) and isinstance(csrf, str)
                 and hmac.compare_digest(expected, csrf))
+
+    def client_id(self, sid: str | None) -> str | None:
+        return _client_id(sid) if sid else None
+
+    def list(self) -> list[dict]:
+        """Active sessions as public metadata, most recently used first."""
+        with self._lock:
+            now = self._clock()
+            self._purge(now)
+            entries = [{
+                "id": _client_id(sid),
+                "created_at": info.get("created_at"),
+                "last_seen_at": info.get("last_seen_at"),
+                "expires_in": max(0, int(info["expires"] - now)),
+                "client_ip": info.get("client_ip", ""),
+                "user_agent": info.get("user_agent", ""),
+            } for sid, info in self._sessions.items()]
+        return sorted(entries, key=lambda e: e.get("last_seen_at") or 0,
+                      reverse=True)
+
+    def revoke(self, client_id: str) -> bool:
+        with self._lock:
+            for sid in list(self._sessions):
+                if _client_id(sid) == client_id:
+                    del self._sessions[sid]
+                    return True
+        return False
 
     def drop(self, sid: str | None) -> None:
         if not sid:
@@ -342,6 +387,9 @@ class ApiKeyStore:
             self._load_locked()
             entry = self._keys.get(key_id)
             if entry is None or entry.get("revoked_at") is not None:
+                return None
+            expires = entry.get("expires_at")
+            if expires is not None and expires <= self._clock():
                 return None
             secret = secrets.token_urlsafe(32)
             full = f"{API_KEY_PREFIX}_{key_id}_{secret}"

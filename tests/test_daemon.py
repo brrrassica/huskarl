@@ -251,6 +251,31 @@ def test_control_pause_pin_resume(monkeypatch=None):
             mp.undo()
 
 
+def test_control_unpin_keeps_pause(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    scope = mk_scope()
+    cfg = mk_cfg(scope)
+    _patch_common(mp, scope)
+    try:
+        dm = daemon.Daemon(cfg, FakePoller())
+
+        dm.submit_command("pause_scope", scope=scope.name)
+        dm._drain_commands()
+        dm.submit_command("set_scope_target", scope=scope.name, target=2)
+        dm._drain_commands()
+        future = dm.submit_command("unpin_scope", scope=scope.name)
+        dm._drain_commands()
+        assert future.result()["override"] == {"paused": True}
+        assert dm.web_snapshot()["overrides"][scope.name] == {"paused": True}
+
+        future = dm.submit_command("resume_scope", scope=scope.name)
+        dm._drain_commands()
+        assert future.result()["override"] == {}
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 def test_control_stop_refuses_busy_unit(monkeypatch=None):
     mp = _mp(monkeypatch)
     scope = mk_scope()
