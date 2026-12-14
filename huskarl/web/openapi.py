@@ -7,7 +7,11 @@ dependency.
 
 from __future__ import annotations
 
+import re
+
 from .. import __version__
+
+_PATH_PARAM = re.compile(r"\{([^{}]+)\}")
 
 _READ = "read"
 _CONTROL = "control"
@@ -41,7 +45,7 @@ def _op(summary: str, tag: str, scope: str = _READ, *, public: bool = False,
 
 def spec() -> dict:
     """Return the OpenAPI document for the currently served API."""
-    return {
+    doc = {
         "openapi": "3.1.0",
         "info": {
             "title": "huskarl API",
@@ -177,7 +181,9 @@ def spec() -> dict:
                     "properties": {
                         "name": {"type": "string"},
                         "scopes": {"type": "array",
-                                   "items": {"enum": ["read", "control", "admin"]}},
+                                   "items": {"type": "string",
+                                             "enum": ["read", "control",
+                                                      "admin"]}},
                         "expires_days": {"type": "number"},
                         "rate_limit": {"type": "integer", "minimum": 1},
                     },
@@ -209,3 +215,13 @@ def spec() -> dict:
             },
         },
     }
+    # Every {placeholder} in a path needs a matching required path parameter.
+    for path, item in doc["paths"].items():
+        names = _PATH_PARAM.findall(path)
+        if names:
+            item["parameters"] = [
+                {"name": name, "in": "path", "required": True,
+                 "schema": {"type": "string"}}
+                for name in dict.fromkeys(names)
+            ]
+    return doc
