@@ -26,6 +26,7 @@ from . import api
 from .auth import (
     SESSION_COOKIE,
     ApiKeyStore,
+    ConcurrencyLimiter,
     ConfirmationStore,
     LoginLimiter,
     RequestLimiter,
@@ -124,6 +125,8 @@ class Context:
         self.api_limiter = api_limiter or RequestLimiter()
         self.idempotency = IdempotencyStore()
         self.confirmations = ConfirmationStore()
+        self.mutations = ConcurrencyLimiter(
+            get_config().web.api_max_concurrent)
         self.snapshot = snapshot
         self.control = control
         self.jobs = jobs
@@ -184,6 +187,19 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         return self.rfile.read(length) if length else b""
 
     def _dispatch(self, method: str) -> None:
+        mutating = method in ("POST", "PUT", "PATCH", "DELETE")
+        if mutating and not self.ctx.mutations.acquire():
+            self._send(api.json_response(
+                429, {"error": "too many concurrent mutations", "code": "busy"},
+                [("Retry-After", "1")]))
+            return
+        try:
+            self._dispatch_inner(method)
+        finally:
+            if mutating:
+                self.ctx.mutations.release()
+
+    def _dispatch_inner(self, method: str) -> None:
         parsed = urllib.parse.urlsplit(self.path)
         body = self._read_body() if method in ("POST", "PUT", "DELETE") else b""
         if body is None:

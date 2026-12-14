@@ -8,7 +8,12 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from huskarl.web.auth import ApiKeyStore, ConfirmationStore, RequestLimiter
+from huskarl.web.auth import (
+    ApiKeyStore,
+    ConcurrencyLimiter,
+    ConfirmationStore,
+    RequestLimiter,
+)
 
 
 def test_create_verify_and_hash_at_rest():
@@ -92,6 +97,19 @@ def test_confirmation_token_is_bound_and_one_time():
     expired, _ = store.issue("discard", "unit-a", "key-1")
     now[0] = 11.0
     assert not store.consume(expired, "discard", "unit-a", "key-1")
+
+
+def test_concurrency_limiter_caps_in_flight():
+    limiter = ConcurrencyLimiter(limit=2)
+    assert limiter.acquire()
+    assert limiter.acquire()
+    assert not limiter.acquire()
+    assert limiter.active == 2
+    limiter.release()
+    assert limiter.acquire()
+    limiter.release()
+    limiter.release()
+    assert limiter.active == 0
 
 
 if __name__ == "__main__":

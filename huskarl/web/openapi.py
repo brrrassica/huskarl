@@ -80,6 +80,12 @@ def spec() -> dict:
             "/api/jobs/{id}": {"get": _op("One job", "monitor")},
             "/api/jobs/{id}/cancel": {"post": _op(
                 "Cancel a running job", "control", _CONTROL)},
+            "/api/operations": {"get": _op(
+                "List long-running operations", "monitor")},
+            "/api/operations/{id}": {"get": _op(
+                "Poll one operation", "monitor")},
+            "/api/operations/{id}/cancel": {"post": _op(
+                "Cancel one operation", "control", _CONTROL)},
             "/api/runners/{unit}/activate": {"post": _op(
                 "Activate a runner unit", "control", _CONTROL)},
             "/api/runners/{unit}/deactivate": {"post": _op(

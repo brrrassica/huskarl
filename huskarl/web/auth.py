@@ -399,6 +399,31 @@ class ConfirmationStore:
             return True
 
 
+class ConcurrencyLimiter:
+    """Non-blocking cap on in-flight mutating requests."""
+
+    def __init__(self, limit: int = 4) -> None:
+        self._limit = max(1, int(limit))
+        self._lock = threading.Lock()
+        self._active = 0
+
+    @property
+    def active(self) -> int:
+        with self._lock:
+            return self._active
+
+    def acquire(self) -> bool:
+        with self._lock:
+            if self._active >= self._limit:
+                return False
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._active = max(0, self._active - 1)
+
+
 class RequestLimiter:
     """Sliding-window request limiter keyed by API key id."""
 

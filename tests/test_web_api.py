@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 
@@ -21,7 +22,7 @@ from huskarl.config import Config, Scope, Web, load
 from huskarl.web.server import WebServer
 
 
-def _mk_cfg(tmp: str) -> Config:
+def _mk_cfg(tmp: str, api_max_concurrent: int = 4) -> Config:
     scope = Scope(
         name="s",
         repo="owner/repo",
@@ -35,6 +36,7 @@ def _mk_cfg(tmp: str) -> Config:
         port=0,
         token_file=os.path.join(tmp, "token"),
         api_key_file=os.path.join(tmp, "api-keys.json"),
+        api_max_concurrent=api_max_concurrent,
         audit_file=os.path.join(tmp, "audit.jsonl"),
         gh_config_dir=tmp,
     )
@@ -42,8 +44,8 @@ def _mk_cfg(tmp: str) -> Config:
 
 
 def _start(tmp: str, snapshot=None, control=None, jobs=None, runner_ops=None,
-           config_path=None, budget_refresh=None):
-    cfg = _mk_cfg(tmp)
+           config_path=None, budget_refresh=None, api_max_concurrent=4):
+    cfg = _mk_cfg(tmp, api_max_concurrent=api_max_concurrent)
     srv = WebServer(cfg, snapshot=snapshot, control=control,
                     jobs=jobs, runner_ops=runner_ops, config_path=config_path,
                     budget_refresh=budget_refresh)
@@ -538,6 +540,16 @@ def test_jobs_routes():
         assert status == 200
         status, _, _ = _req(base, "POST", "/api/jobs/nope/cancel", {}, headers=auth)
         assert status == 404
+
+        status, _, body = _req(base, "GET", "/api/operations", headers=auth)
+        assert status == 200
+        assert json.loads(body)["operations"] == [{"id": "j1"}]
+        status, _, body = _req(base, "GET", "/api/operations/j1", headers=auth)
+        assert status == 200
+        assert json.loads(body)["operation"]["id"] == "j1"
+        status, _, _ = _req(base, "POST", "/api/operations/j1/cancel", {},
+                            headers=auth)
+        assert status == 200
     finally:
         srv.stop()
 
@@ -828,6 +840,43 @@ def test_idempotent_replay_requires_a_valid_key():
         assert status == 401
         assert calls == [("pause_scope", {"scope": "s"})]
     finally:
+        srv.stop()
+
+
+def test_concurrent_mutations_are_capped():
+    tmp = tempfile.mkdtemp()
+    entered = threading.Event()
+    gate = threading.Event()
+
+    def control(kind, **params):
+        entered.set()
+        assert gate.wait(5)
+        future = concurrent.futures.Future()
+        future.set_result({"ok": True})
+        return future
+
+    cfg, srv, base = _start(tmp, control=control, api_max_concurrent=1)
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    first: list[int] = []
+
+    def slow_request():
+        first.append(_req(base, "POST", "/api/scopes/s/pause", {},
+                          headers=auth)[0])
+
+    thread = threading.Thread(target=slow_request)
+    thread.start()
+    try:
+        assert entered.wait(5)
+        status, _, body = _req(base, "POST", "/api/scopes/s/resume", {},
+                               headers=auth)
+        assert status == 429
+        assert json.loads(body)["code"] == "busy"
+        gate.set()
+        thread.join(5)
+        assert first == [200]
+    finally:
+        gate.set()
+        thread.join(5)
         srv.stop()
 
 

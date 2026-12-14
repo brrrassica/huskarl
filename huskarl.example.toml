@@ -52,6 +52,8 @@ token_file = "/etc/huskarl/web-token"
 api_key_file = "/etc/huskarl/api-keys.json"
 # Default requests/minute per API key; a key may override it.
 api_rate_limit = 120
+# Maximum mutating requests executing at once.
+api_max_concurrent = 4
 # Serve HTTPS directly instead of plain HTTP (set both or neither).
 # tls_cert_file = "/etc/huskarl/web.crt"
 # tls_key_file = "/etc/huskarl/web.key"

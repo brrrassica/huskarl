@@ -173,7 +173,7 @@ curl -H "Authorization: Bearer hk_..." http://127.0.0.1:6767/api/status
 | `control` | Read plus unit/scope controls, runner create/activate/deactivate, job cancel, budget refresh |
 | `admin` | Everything, including runner discard, config/setup writes, reloads, and API key management |
 
-Keys are rate-limited per minute (`web.api_rate_limit`, overridable per key) and every mutation is audited with the key identity. `GET /api/openapi.json` describes the API and `GET /api/capabilities` reports scopes, limits and features. Mutating requests may send an `Idempotency-Key` header to make retries safe, and `?dry_run=1` previews control actions without submitting them. `/api/v1/...` is an alias for `/api/...`. The operator token still works as an `admin` bearer credential for backwards compatibility.
+Keys are rate-limited per minute (`web.api_rate_limit`, overridable per key) and every mutation is audited with the key identity. `GET /api/openapi.json` describes the API and `GET /api/capabilities` reports scopes, limits and features. Mutating requests may send an `Idempotency-Key` header to make retries safe, are capped by `web.api_max_concurrent`, and `?dry_run=1` previews control actions without submitting them. Long-running work is pollable through both `/api/jobs/{id}` and the uniform `/api/operations/{id}` resource. `/api/v1/...` is an alias for `/api/...`. The operator token still works as an `admin` bearer credential for backwards compatibility.
 
 Discarding a runner is two-phase: `POST /api/runners/{unit}/discard/preview` returns a short-lived, one-time `confirmation_token`, which must be supplied as `?confirmation_token=...` (or `X-Confirmation-Token`) together with `?confirm=<runner name>` on the `DELETE`.
 

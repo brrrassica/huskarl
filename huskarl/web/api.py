@@ -205,6 +205,7 @@ _KNOWN = {
     "/api/openapi.json": {"GET"},
     "/api/capabilities": {"GET"},
     "/api/keys": {"GET", "POST"},
+    "/api/operations": {"GET"},
 }
 
 
@@ -299,8 +300,21 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
             token = (params.get("confirmation_token", [""])[0]
                      or headers.get("X-Confirmation-Token", "") or "")
             return _discard_runner(ctx, unit, confirm, token, client_ip, auth)
-    if path == "/api/jobs" and method == "GET":
-        return json_response(200, {"jobs": ctx.jobs.list() if ctx.jobs else []})
+    if path in ("/api/jobs", "/api/operations") and method == "GET":
+        jobs = ctx.jobs.list() if ctx.jobs else []
+        if path == "/api/operations":
+            return json_response(200, {"operations": jobs})
+        return json_response(200, {"jobs": jobs})
+    if path.startswith("/api/operations/"):
+        parts = path.split("/")
+        if len(parts) == 4 and method == "GET":
+            job = ctx.jobs.get(parts[3]) if ctx.jobs else None
+            if job is None:
+                return json_response(404, {"error": "unknown operation"})
+            return json_response(200, {"operation": job})
+        if len(parts) == 5 and parts[4] == "cancel" and method == "POST":
+            ok = ctx.jobs.cancel(parts[3]) if ctx.jobs else False
+            return json_response(200 if ok else 404, {"ok": ok})
     if path.startswith("/api/jobs/"):
         parts = path.split("/")
         if len(parts) == 4 and method == "GET":
@@ -674,7 +688,9 @@ def _jobs_unavailable() -> Response:
 
 
 def _job_accepted(job) -> Response:
-    return json_response(202, {"status": "accepted", "job": job.snapshot()})
+    snapshot = job.snapshot()
+    return json_response(202, {"status": "accepted", "job": snapshot,
+                               "operation_id": snapshot.get("id")})
 
 
 def _audit_job(ctx, action: str, target: str, client_ip: str, params: dict,

@@ -64,6 +64,7 @@ class Web:
     token_file: str = "/etc/huskarl/web-token"
     api_key_file: str = "/etc/huskarl/api-keys.json"
     api_rate_limit: int = 120
+    api_max_concurrent: int = 4
     tls_cert_file: str = ""
     tls_key_file: str = ""
     gh_host: str = "github.com"
@@ -165,6 +166,7 @@ def _web(top: Any, nested: Any) -> Web:
         token_file=path("token_file", "/etc/huskarl/web-token"),
         api_key_file=path("api_key_file", "/etc/huskarl/api-keys.json"),
         api_rate_limit=_int(raw, "api_rate_limit", 120, 1),
+        api_max_concurrent=_int(raw, "api_max_concurrent", 4, 1),
         tls_cert_file=os.path.expanduser(tls_cert) if tls_cert else "",
         tls_key_file=os.path.expanduser(tls_key) if tls_key else "",
         gh_host=text("gh_host", "github.com"),
