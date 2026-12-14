@@ -33,6 +33,11 @@ and safer mutations for LLM-driven control.
 - Bearer authentication accepts API keys; the operator token remains an
   `admin` credential for backwards compatibility.
 
+### Fixed
+
+- Idempotent mutation replays require the presented credential to still be
+  valid, so a revoked API key cannot replay a cached success.
+
 [0.1.2]: https://github.com/brrrassica/huskarl/releases/tag/v0.1.2
 
 ## [0.1.1] - 2026-12-13
