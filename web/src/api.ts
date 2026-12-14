@@ -257,9 +257,22 @@ export const api = {
       method: "POST",
       body: "{}",
     }),
-  discardRunner: (unit: string, confirm: string) =>
+  previewDiscard: (unit: string) =>
+    request<{
+      ok: boolean;
+      action: string;
+      unit: string;
+      runner: string;
+      confirm: string;
+      confirmation_token: string;
+      expires_in: number;
+    }>(`/api/runners/${encodeURIComponent(unit)}/discard/preview`, {
+      method: "POST",
+      body: "{}",
+    }),
+  discardRunner: (unit: string, confirm: string, token: string) =>
     request<JobAccepted>(
-      `/api/runners/${encodeURIComponent(unit)}?confirm=${encodeURIComponent(confirm)}`,
+      `/api/runners/${encodeURIComponent(unit)}?confirm=${encodeURIComponent(confirm)}&confirmation_token=${encodeURIComponent(token)}`,
       { method: "DELETE" },
     ),
   jobs: () => request<{ jobs: Job[] }>("/api/jobs"),

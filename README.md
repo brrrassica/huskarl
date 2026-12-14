@@ -175,6 +175,8 @@ curl -H "Authorization: Bearer hk_..." http://127.0.0.1:6767/api/status
 
 Keys are rate-limited per minute (`web.api_rate_limit`, overridable per key) and every mutation is audited with the key identity. `GET /api/openapi.json` describes the API and `GET /api/capabilities` reports scopes, limits and features. Mutating requests may send an `Idempotency-Key` header to make retries safe, and `?dry_run=1` previews control actions without submitting them. `/api/v1/...` is an alias for `/api/...`. The operator token still works as an `admin` bearer credential for backwards compatibility.
 
+Discarding a runner is two-phase: `POST /api/runners/{unit}/discard/preview` returns a short-lived, one-time `confirmation_token`, which must be supplied as `?confirmation_token=...` (or `X-Confirmation-Token`) together with `?confirm=<runner name>` on the `DELETE`.
+
 To serve HTTPS directly, set both `web.tls_cert_file` and `web.tls_key_file` (otherwise terminate TLS at a reverse proxy).
 
 ## Configuration notes

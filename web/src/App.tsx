@@ -786,7 +786,10 @@ export default function App() {
       `This permanently deregisters and deletes runner "${name}".\nType the runner name to confirm:`,
     );
     if (typed !== name) return;
-    void runControl(() => api.discardRunner(row.unit, typed));
+    void runControl(async () => {
+      const preview = await api.previewDiscard(row.unit);
+      return api.discardRunner(row.unit, typed, preview.confirmation_token);
+    });
   }
 
   function toggleSidebar() {

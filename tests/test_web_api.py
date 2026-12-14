@@ -81,6 +81,13 @@ def _api_key(cfg: Config, scopes=("read",), rate_limit: int = 120,
                         expires_at=expires_at)
 
 
+def _discard_token(base: str, unit: str, auth: dict) -> str:
+    status, _, body = _req(
+        base, "POST", f"/api/runners/{unit}/discard/preview", {}, headers=auth)
+    assert status == 200, body
+    return json.loads(body)["confirmation_token"]
+
+
 def test_bind_addrs_resolve_lan_and_tailscale():
     from huskarl.web import server as server_mod
 
@@ -454,8 +461,11 @@ def test_runner_job_routes():
                             {"scope": "s"}, headers=auth)
         assert status == 202
 
-        status, _, _ = _req(base, "DELETE", f"/api/runners/{unit}?confirm=runner",
-                            headers=auth)
+        token = _discard_token(base, unit, auth)
+        status, _, _ = _req(
+            base, "DELETE",
+            f"/api/runners/{unit}?confirm=runner&confirmation_token={token}",
+            headers=auth)
         assert status == 202
 
         assert ops.calls == [
@@ -467,14 +477,31 @@ def test_runner_job_routes():
         srv.stop()
 
 
-def test_discard_requires_confirmation():
+def test_discard_requires_confirmation_and_token():
     tmp = tempfile.mkdtemp()
     cfg, srv, base = _start(tmp, jobs=_FakeJobs(), runner_ops=_FakeRunnerOps())
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    unit = "actions.runner.owner-repo.runner.service"
     try:
-        status, _, _ = _req(
-            base, "DELETE", "/api/runners/actions.runner.owner-repo.runner.service",
-            headers={"Authorization": f"Bearer {_token(cfg)}"})
+        status, _, _ = _req(base, "DELETE", f"/api/runners/{unit}", headers=auth)
         assert status == 400
+
+        status, _, _ = _req(base, "DELETE", f"/api/runners/{unit}?confirm=runner",
+                            headers=auth)
+        assert status == 428
+
+        token = _discard_token(base, unit, auth)
+        status, _, _ = _req(
+            base, "DELETE",
+            f"/api/runners/{unit}?confirm=runner&confirmation_token={token}",
+            headers=auth)
+        assert status == 202
+        # A token is one-time.
+        status, _, _ = _req(
+            base, "DELETE",
+            f"/api/runners/{unit}?confirm=runner&confirmation_token={token}",
+            headers=auth)
+        assert status == 428
     finally:
         srv.stop()
 

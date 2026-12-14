@@ -287,12 +287,18 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
                 return _activate_runner(ctx, unit, body, client_ip, auth)
             if parts[4] == "deactivate":
                 return _deactivate_runner(ctx, unit, client_ip, auth)
+        if len(parts) == 6 and parts[4] == "discard" and parts[5] == "preview":
+            unit = urllib.parse.unquote(parts[3])
+            return _preview_discard(ctx, unit, client_ip, auth)
     if path.startswith("/api/runners/") and method == "DELETE":
         parts = path.split("/")
         if len(parts) == 4:
             unit = urllib.parse.unquote(parts[3])
-            confirm = urllib.parse.parse_qs(query).get("confirm", [""])[0]
-            return _discard_runner(ctx, unit, confirm, client_ip, auth)
+            params = urllib.parse.parse_qs(query)
+            confirm = params.get("confirm", [""])[0]
+            token = (params.get("confirmation_token", [""])[0]
+                     or headers.get("X-Confirmation-Token", "") or "")
+            return _discard_runner(ctx, unit, confirm, token, client_ip, auth)
     if path == "/api/jobs" and method == "GET":
         return json_response(200, {"jobs": ctx.jobs.list() if ctx.jobs else []})
     if path.startswith("/api/jobs/"):
@@ -746,8 +752,30 @@ def _deactivate_runner(ctx, unit: str, client_ip: str,
     return _control(ctx, "disable_unit", client_ip, {"unit": unit}, auth)
 
 
-def _discard_runner(ctx, unit: str, confirm: str, client_ip: str,
-                    auth: Auth | None = None) -> Response:
+def _preview_discard(ctx, unit: str, client_ip: str, auth: Auth) -> Response:
+    """Issue a short-lived, one-time token for discarding one runner."""
+    if ctx.runner_ops is None:
+        return _jobs_unavailable()
+    name = runner_name_from_unit(unit)
+    if not name:
+        return json_response(400, {"error": "cannot derive runner name from unit"})
+    if ctx.confirmations is None:
+        return json_response(503, {"error": "confirmation store unavailable"})
+    token, ttl = ctx.confirmations.issue("discard", unit, auth.key_id)
+    _audit_job(ctx, "preview:discard", unit, client_ip, {"runner": name}, auth)
+    return json_response(200, {
+        "ok": True,
+        "action": "discard",
+        "unit": unit,
+        "runner": name,
+        "confirm": name,
+        "confirmation_token": token,
+        "expires_in": int(ttl),
+    })
+
+
+def _discard_runner(ctx, unit: str, confirm: str, token: str,
+                    client_ip: str, auth: Auth | None = None) -> Response:
     if ctx.runner_ops is None:
         return _jobs_unavailable()
     if not confirm:
@@ -756,6 +784,16 @@ def _discard_runner(ctx, unit: str, confirm: str, client_ip: str,
         return json_response(200, {"ok": True, "dry_run": True,
                                    "action": "discard", "unit": unit,
                                    "confirm": confirm})
+    actor = auth.key_id if auth is not None else ""
+    if (ctx.confirmations is None
+            or not ctx.confirmations.consume(token, "discard", unit, actor)):
+        return json_response(428, {
+            "error": ("a valid confirmation token is required; preview the "
+                      "discard first"),
+            "code": "confirmation_required",
+            "preview": f"/api/runners/{urllib.parse.quote(unit, safe='')}"
+                       "/discard/preview",
+        })
     job = ctx.runner_ops.discard(unit, confirm)
     _audit_job(ctx, "job:discard", unit, client_ip, {"confirm": confirm}, auth)
     return _job_accepted(job)

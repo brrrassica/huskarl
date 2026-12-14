@@ -84,9 +84,12 @@ def spec() -> dict:
                 "Activate a runner unit", "control", _CONTROL)},
             "/api/runners/{unit}/deactivate": {"post": _op(
                 "Stop and disable a runner unit", "control", _CONTROL)},
+            "/api/runners/{unit}/discard/preview": {"post": _op(
+                "Issue a short-lived, one-time token for discarding a runner",
+                "admin", _ADMIN)},
             "/api/runners/{unit}": {"delete": _op(
-                "Discard a runner permanently (confirm by name)", "admin",
-                _ADMIN)},
+                "Discard a runner permanently (confirm by name and token)",
+                "admin", _ADMIN)},
             "/api/units/{unit}/{action}": {"post": _op(
                 "start, stop, enable or disable a unit", "control", _CONTROL)},
             "/api/scopes/{scope}/{action}": {"post": _op(

@@ -8,7 +8,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from huskarl.web.auth import ApiKeyStore, RequestLimiter
+from huskarl.web.auth import ApiKeyStore, ConfirmationStore, RequestLimiter
 
 
 def test_create_verify_and_hash_at_rest():
@@ -77,6 +77,21 @@ def test_request_limiter_window():
     assert limiter.allow("other", 1) == (True, 0.0)
     now[0] = 11.0
     assert limiter.allow("k", 2) == (True, 0.0)
+
+
+def test_confirmation_token_is_bound_and_one_time():
+    now = [0.0]
+    store = ConfirmationStore(ttl=10, clock=lambda: now[0])
+    token, ttl = store.issue("discard", "unit-a", "key-1")
+    assert ttl == 10
+    assert not store.consume(token, "discard", "unit-b", "key-1")
+    assert not store.consume(token, "discard", "unit-a", "key-2")
+    assert store.consume(token, "discard", "unit-a", "key-1")
+    assert not store.consume(token, "discard", "unit-a", "key-1")
+
+    expired, _ = store.issue("discard", "unit-a", "key-1")
+    now[0] = 11.0
+    assert not store.consume(expired, "discard", "unit-a", "key-1")
 
 
 if __name__ == "__main__":

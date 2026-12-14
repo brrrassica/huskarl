@@ -351,6 +351,54 @@ class ApiKeyStore:
             return self._public(entry), full
 
 
+class ConfirmationStore:
+    """Short-lived, one-time tokens authorizing a destructive action.
+
+    A token is bound to the action, its target and the key that previewed it,
+    so it cannot be reused for a different unit or by another caller.
+    """
+
+    def __init__(self, ttl: float = 120.0, keep: int = 500,
+                 clock=time.monotonic) -> None:
+        self._ttl = ttl
+        self._keep = keep
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[str, str, str, float]] = {}
+
+    def _prune(self, now: float) -> None:
+        for token in [t for t, (_, _, _, exp) in self._entries.items()
+                      if exp <= now]:
+            del self._entries[token]
+        while len(self._entries) > self._keep:
+            del self._entries[next(iter(self._entries))]
+
+    def issue(self, action: str, target: str, actor: str) -> tuple[str, float]:
+        """Return (token, seconds-until-expiry)."""
+        token = secrets.token_urlsafe(24)
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            self._entries[token] = (action, target, actor, now + self._ttl)
+        return token, self._ttl
+
+    def consume(self, token: str, action: str, target: str,
+                actor: str) -> bool:
+        if not token:
+            return False
+        now = self._clock()
+        with self._lock:
+            self._prune(now)
+            entry = self._entries.get(token)
+            if entry is None:
+                return False
+            got_action, got_target, got_actor, _ = entry
+            if (got_action, got_target, got_actor) != (action, target, actor):
+                return False
+            del self._entries[token]
+            return True
+
+
 class RequestLimiter:
     """Sliding-window request limiter keyed by API key id."""
 

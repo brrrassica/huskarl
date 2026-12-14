@@ -26,6 +26,7 @@ from . import api
 from .auth import (
     SESSION_COOKIE,
     ApiKeyStore,
+    ConfirmationStore,
     LoginLimiter,
     RequestLimiter,
     SessionStore,
@@ -122,6 +123,7 @@ class Context:
         self.api_keys = api_keys
         self.api_limiter = api_limiter or RequestLimiter()
         self.idempotency = IdempotencyStore()
+        self.confirmations = ConfirmationStore()
         self.snapshot = snapshot
         self.control = control
         self.jobs = jobs
