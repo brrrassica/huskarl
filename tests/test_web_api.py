@@ -30,6 +30,7 @@ def _mk_cfg(tmp: str) -> Config:
         bind=("127.0.0.1",),
         port=0,
         token_file=os.path.join(tmp, "token"),
+        api_key_file=os.path.join(tmp, "api-keys.json"),
         audit_file=os.path.join(tmp, "audit.jsonl"),
         gh_config_dir=tmp,
     )
@@ -65,6 +66,15 @@ def _req(base: str, method: str, path: str, body=None, headers=None):
 def _token(cfg: Config) -> str:
     with open(cfg.web.token_file, encoding="utf-8") as fh:
         return fh.read().strip()
+
+
+def _api_key(cfg: Config, scopes=("read",), rate_limit: int = 120,
+             expires_at=None):
+    from huskarl.web.auth import ApiKeyStore
+
+    store = ApiKeyStore(cfg.web.api_key_file)
+    return store.create("test-key", list(scopes), rate_limit=rate_limit,
+                        expires_at=expires_at)
 
 
 def test_bind_addrs_resolve_lan_and_tailscale():
@@ -642,6 +652,166 @@ def test_gh_accounts_endpoint():
         assert data["status"]["scopes"] == ["repo"]
     finally:
         os.environ["PATH"] = old_path
+        srv.stop()
+
+
+def test_api_key_scopes_are_enforced():
+    tmp = tempfile.mkdtemp()
+    calls: list[tuple[str, dict]] = []
+    cfg, srv, base = _start(tmp, control=_fake_control(calls))
+    _, read_key = _api_key(cfg, ("read",))
+    _, control_key = _api_key(cfg, ("control",))
+    _, admin_key = _api_key(cfg, ("admin",))
+    try:
+        status, _, _ = _req(base, "GET", "/api/status",
+                            headers={"Authorization": f"Bearer {read_key}"})
+        assert status == 200
+
+        status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {},
+                            headers={"Authorization": f"Bearer {read_key}"})
+        assert status == 403
+        assert calls == []
+
+        status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {},
+                            headers={"Authorization": f"Bearer {control_key}"})
+        assert status == 200
+        assert calls == [("pause_scope", {"scope": "s"})]
+
+        status, _, _ = _req(base, "GET", "/api/keys",
+                            headers={"Authorization": f"Bearer {control_key}"})
+        assert status == 403
+        status, _, body = _req(base, "GET", "/api/keys",
+                               headers={"Authorization": f"Bearer {admin_key}"})
+        assert status == 200
+        assert len(json.loads(body)["keys"]) == 3
+
+        with open(cfg.web.audit_file, encoding="utf-8") as fh:
+            entries = [json.loads(line) for line in fh if line.strip()]
+        pause = next(e for e in entries if e["action"] == "control:pause_scope")
+        assert pause["key_name"] == "test-key"
+        assert pause["key_id"]
+    finally:
+        srv.stop()
+
+
+def test_api_key_revoked_expired_and_rate_limited():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        rec, revoked = _api_key(cfg, ("read",))
+        from huskarl.web.auth import ApiKeyStore
+
+        ApiKeyStore(cfg.web.api_key_file).revoke(rec["id"])
+        status, _, _ = _req(base, "GET", "/api/status",
+                            headers={"Authorization": f"Bearer {revoked}"})
+        assert status == 401
+
+        _, expired = _api_key(cfg, ("read",), expires_at=1.0)
+        status, _, _ = _req(base, "GET", "/api/status",
+                            headers={"Authorization": f"Bearer {expired}"})
+        assert status == 401
+
+        _, limited = _api_key(cfg, ("read",), rate_limit=2)
+        for _ in range(2):
+            status, _, _ = _req(base, "GET", "/api/status",
+                                headers={"Authorization": f"Bearer {limited}"})
+            assert status == 200
+        status, headers, _ = _req(base, "GET", "/api/status",
+                                  headers={"Authorization": f"Bearer {limited}"})
+        assert status == 429
+        assert any(k.lower() == "retry-after" for k in headers)
+    finally:
+        srv.stop()
+
+
+def test_api_key_admin_endpoints_and_secret_once():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    auth = {"Authorization": f"Bearer {_token(cfg)}"}
+    try:
+        status, _, body = _req(base, "POST", "/api/keys",
+                               {"name": "agent", "scopes": ["read"]},
+                               headers=auth)
+        assert status == 201
+        created = json.loads(body)
+        assert created["secret"].startswith("hk_")
+        assert "hash" not in created["key"]
+        key_id = created["key"]["id"]
+
+        status, _, _ = _req(base, "GET", "/api/status",
+                            headers={"Authorization": f"Bearer {created['secret']}"})
+        assert status == 200
+
+        status, _, body = _req(base, "POST", f"/api/keys/{key_id}/rotate", {},
+                               headers=auth)
+        assert status == 200
+        rotated = json.loads(body)["secret"]
+        assert rotated != created["secret"]
+
+        status, _, _ = _req(base, "DELETE", f"/api/keys/{key_id}", headers=auth)
+        assert status == 200
+        for secret in (created["secret"], rotated):
+            status, _, _ = _req(base, "GET", "/api/status",
+                                headers={"Authorization": f"Bearer {secret}"})
+            assert status == 401
+    finally:
+        srv.stop()
+
+
+def test_idempotency_key_replays_mutation():
+    tmp = tempfile.mkdtemp()
+    calls: list[tuple[str, dict]] = []
+    cfg, srv, base = _start(tmp, control=_fake_control(calls))
+    headers = {"Authorization": f"Bearer {_token(cfg)}",
+               "Idempotency-Key": "pause-once"}
+    try:
+        for _ in range(2):
+            status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {},
+                                headers=headers)
+            assert status == 200
+        assert calls == [("pause_scope", {"scope": "s"})]
+    finally:
+        srv.stop()
+
+
+def test_json_content_type_required_for_bodies():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    try:
+        status, _, _ = _req(base, "POST", "/api/scopes/s/pause", {},
+                            headers={"Authorization": f"Bearer {_token(cfg)}",
+                                     "Content-Type": "text/plain"})
+        assert status == 415
+    finally:
+        srv.stop()
+
+
+def test_request_id_openapi_and_capabilities():
+    tmp = tempfile.mkdtemp()
+    cfg, srv, base = _start(tmp)
+    auth = {"Authorization": f"Bearer {_token(cfg)}",
+            "X-Request-ID": "req-123"}
+    try:
+        status, headers, _ = _req(base, "GET", "/api/status", headers=auth)
+        assert status == 200
+        assert any(k.lower() == "x-request-id" and v == "req-123"
+                   for k, v in headers.items())
+
+        status, _, body = _req(base, "GET", "/api/openapi.json", headers=auth)
+        assert status == 200
+        spec = json.loads(body)
+        assert spec["openapi"].startswith("3.1")
+        assert "bearerAuth" in spec["components"]["securitySchemes"]
+        assert "/api/keys" in spec["paths"]
+
+        status, _, body = _req(base, "GET", "/api/capabilities", headers=auth)
+        assert status == 200
+        caps = json.loads(body)
+        assert caps["scopes"] == ["read", "control", "admin"]
+
+        status, _, _ = _req(base, "GET", "/api/openapi.json")
+        assert status == 401
+    finally:
         srv.stop()
 
 

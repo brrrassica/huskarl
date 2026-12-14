@@ -34,7 +34,10 @@ def _redact(value, depth: int = 0):
 
 
 def record(path: str, action: str, *, target: str = "", result: str = "ok",
-           client_ip: str = "", gh_account: str = "", params=None) -> bool:
+           client_ip: str = "", gh_account: str = "", params=None,
+           key_id: str = "", key_name: str = "", request_id: str = "",
+           method: str = "", route: str = "", status: int | None = None,
+           latency_ms: float | None = None) -> bool:
     """Append one audit entry. Returns False when the file cannot be written."""
     entry = {
         "ts": time.time(),
@@ -44,6 +47,12 @@ def record(path: str, action: str, *, target: str = "", result: str = "ok",
         "client_ip": client_ip,
         "gh_account": gh_account,
     }
+    for name, value in (("key_id", key_id), ("key_name", key_name),
+                        ("request_id", request_id), ("method", method),
+                        ("route", route), ("status", status),
+                        ("latency_ms", latency_ms)):
+        if value not in ("", None):
+            entry[name] = value
     if params is not None:
         entry["params"] = _redact(params)
     line = json.dumps(entry, sort_keys=True) + "\n"

@@ -150,6 +150,31 @@ Runner lifecycle is managed from the same UI: **create** (register with GitHub, 
 
 The UI also has a raw TOML **config editor** (validated with `config.load` before the live file is replaced, keeping a `.bak`; a successful save also reloads the daemon config) and a read-only **logs** view tailing `journalctl -u huskarl`. Bind/port changes take effect after a restart.
 
+### API keys for automation and LLMs
+
+The operator token is a single all-powerful credential. For scripts or an LLM, create scoped API keys instead:
+
+```bash
+sudo huskarl api-key create --name agent --scope read --scope control
+sudo huskarl api-key list
+sudo huskarl api-key rotate <id>
+sudo huskarl api-key revoke <id>
+```
+
+The secret (`hk_<id>_<secret>`) is printed once and only its hash is stored in `web.api_key_file` (0600). Send it as a bearer token:
+
+```bash
+curl -H "Authorization: Bearer hk_..." http://127.0.0.1:6767/api/status
+```
+
+| Scope | Allows |
+| --- | --- |
+| `read` | Status, plan, runners, jobs, budget, audit, logs, OpenAPI |
+| `control` | Read plus unit/scope controls, runner create/activate/deactivate, job cancel, budget refresh |
+| `admin` | Everything, including runner discard, config/setup writes, reloads, and API key management |
+
+Keys are rate-limited per minute (`web.api_rate_limit`, overridable per key) and every mutation is audited with the key identity. `GET /api/openapi.json` describes the API and `GET /api/capabilities` reports scopes, limits and features. Mutating requests may send an `Idempotency-Key` header to make retries safe. The operator token still works as an `admin` bearer credential for backwards compatibility.
+
 ## Configuration notes
 
 | Setting | Default (example) | Purpose |

@@ -6,6 +6,7 @@
     huskarl status         # report current vs desired, change nothing
     huskarl validate       # config check only
     huskarl web-token      # print (or --rotate) the web UI token
+    huskarl api-key ...    # create, list, revoke or rotate REST API keys
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 
 from . import config as config_mod
 from . import log, mem, units
@@ -118,6 +120,75 @@ def cmd_web_token(args: argparse.Namespace) -> int:
     return 0
 
 
+def _key_store(args: argparse.Namespace):
+    from .web.auth import ApiKeyStore
+
+    cfg = config_mod.load(args.config)
+    return cfg, ApiKeyStore(cfg.web.api_key_file)
+
+
+def cmd_api_key_create(args: argparse.Namespace) -> int:
+    cfg, store = _key_store(args)
+    expires_at = None
+    if args.expires_days is not None:
+        if args.expires_days <= 0:
+            print("expires-days must be positive", file=sys.stderr)
+            return 2
+        expires_at = time.time() + args.expires_days * 86400
+    scopes = args.scope or ["read"]
+    try:
+        record, secret = store.create(
+            args.name, scopes, expires_at=expires_at,
+            rate_limit=args.rate_limit or cfg.web.api_rate_limit)
+    except ValueError as exc:
+        print(f"cannot create API key: {exc}", file=sys.stderr)
+        return 2
+    print(f"id:     {record['id']}")
+    print(f"name:   {record['name']}")
+    print(f"scopes: {', '.join(record['scopes'])}")
+    print(f"secret: {secret}")
+    print("Store the secret now; it is not shown again.", file=sys.stderr)
+    return 0
+
+
+def cmd_api_key_list(args: argparse.Namespace) -> int:
+    _, store = _key_store(args)
+    keys = store.list()
+    if not keys:
+        print("no API keys")
+        return 0
+    print(f"{'id':18s} {'name':24s} {'scopes':20s} {'revoked':8s} last used")
+    for key in keys:
+        print(f"{key['id']:18s} {key['name']:24s} "
+              f"{','.join(key.get('scopes') or []):20s} "
+              f"{'yes' if key.get('revoked_at') else 'no':8s} "
+              f"{key.get('last_used_at') or 'never'}")
+    return 0
+
+
+def cmd_api_key_revoke(args: argparse.Namespace) -> int:
+    _, store = _key_store(args)
+    if not store.revoke(args.id):
+        print(f"unknown API key: {args.id}", file=sys.stderr)
+        return 2
+    print(f"revoked {args.id}")
+    return 0
+
+
+def cmd_api_key_rotate(args: argparse.Namespace) -> int:
+    _, store = _key_store(args)
+    rotated = store.rotate(args.id)
+    if rotated is None:
+        print(f"unknown or revoked API key: {args.id}", file=sys.stderr)
+        return 2
+    record, secret = rotated
+    print(f"id:     {record['id']}")
+    print(f"name:   {record['name']}")
+    print(f"secret: {secret}")
+    print("Store the secret now; it is not shown again.", file=sys.stderr)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="huskarl", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -139,6 +210,27 @@ def main(argv: list[str] | None = None) -> int:
     web_token = sub.add_parser("web-token", help="print or rotate the web UI token")
     web_token.add_argument("--rotate", action="store_true", help="generate a new token")
     web_token.set_defaults(func=cmd_web_token)
+
+    from .web.auth import API_SCOPES
+
+    api_key = sub.add_parser("api-key", help="manage REST API keys")
+    key_sub = api_key.add_subparsers(dest="action", required=True)
+    create = key_sub.add_parser("create", help="create a key (secret shown once)")
+    create.add_argument("--name", required=True)
+    create.add_argument("--scope", action="append", choices=API_SCOPES,
+                        help="repeatable; defaults to read")
+    create.add_argument("--expires-days", type=float, default=None)
+    create.add_argument("--rate-limit", type=int, default=None,
+                        help="requests per minute; defaults to web.api_rate_limit")
+    create.set_defaults(func=cmd_api_key_create)
+    key_sub.add_parser("list", help="list keys").set_defaults(
+        func=cmd_api_key_list)
+    revoke = key_sub.add_parser("revoke", help="revoke a key")
+    revoke.add_argument("id")
+    revoke.set_defaults(func=cmd_api_key_revoke)
+    rotate = key_sub.add_parser("rotate", help="replace a key secret")
+    rotate.add_argument("id")
+    rotate.set_defaults(func=cmd_api_key_rotate)
 
     args = parser.parse_args(argv)
     try:

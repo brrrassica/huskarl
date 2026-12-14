@@ -48,6 +48,10 @@ enabled = false
 bind = ["127.0.0.1"]
 port = 6767
 token_file = "/etc/huskarl/web-token"
+# Scoped API keys for automation/LLMs live here (0600, hashes only).
+api_key_file = "/etc/huskarl/api-keys.json"
+# Default requests/minute per API key; a key may override it.
+api_rate_limit = 120
 gh_host = "github.com"
 # gh_account = "your-github-login"     # named in the first-init wizard
 # gh_config_dir = "/root/.config/gh"   # gh identity the daemon should use

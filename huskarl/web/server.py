@@ -9,12 +9,14 @@ primary LAN IPv4 at start time).
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import mimetypes
 import os
 import socket
 import subprocess
 import threading
+import time
 import urllib.parse
 
 from .. import log
@@ -30,6 +32,48 @@ from .auth import (
 
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 _MAX_BODY = 1 << 20
+
+
+class IdempotencyStore:
+    """Short-lived cache of mutation responses, keyed by caller + header."""
+
+    def __init__(self, ttl: float = 600.0, keep: int = 200) -> None:
+        self._ttl = ttl
+        self._keep = keep
+        self._lock = threading.Lock()
+        self._entries: dict[tuple[str, str], tuple[float, api.Response]] = {}
+
+    def _prune(self, now: float) -> None:
+        expired = [k for k, (exp, _) in self._entries.items() if exp <= now]
+        for key in expired:
+            del self._entries[key]
+        while len(self._entries) > self._keep:
+            oldest = min(self._entries, key=lambda k: self._entries[k][0])
+            del self._entries[oldest]
+
+    def get(self, actor: str, key: str) -> api.Response | None:
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            hit = self._entries.get((actor, key))
+            return hit[1] if hit else None
+
+    def put(self, actor: str, key: str, response: api.Response) -> None:
+        # Only successful mutations are replayable; an error or busy refusal
+        # must be retried for real.
+        if not 200 <= response.status < 300:
+            return
+        now = time.monotonic()
+        with self._lock:
+            self._prune(now)
+            self._entries[(actor, key)] = (now + self._ttl, response)
+
+
+def _actor_fingerprint(headers) -> str:
+    """Stable caller id without keeping the credential itself."""
+    raw = (headers.get("Authorization", "")
+           or headers.get("Cookie", "") or "")
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 class Context:
@@ -50,6 +94,7 @@ class Context:
         self.limiter = limiter
         self.api_keys = api_keys
         self.api_limiter = api_limiter or RequestLimiter()
+        self.idempotency = IdempotencyStore()
         self.snapshot = snapshot
         self.control = control
         self.jobs = jobs
@@ -116,6 +161,15 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._send(api.json_response(413, {"error": "request body too large"}))
             return
         client_ip = self.client_address[0] if self.client_address else ""
+        idem = (self.headers.get("Idempotency-Key", "") or "").strip()
+        if len(idem) > 128:
+            idem = ""
+        actor = _actor_fingerprint(self.headers)
+        if idem and method in ("POST", "PUT", "DELETE"):
+            cached = self.ctx.idempotency.get(actor, idem)
+            if cached is not None:
+                self._send(cached)
+                return
         try:
             resp = api.handle(self.ctx, method, parsed.path, parsed.query,
                               body, self.headers, client_ip)
@@ -123,6 +177,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             log.error(f"web: unhandled error for {parsed.path}: {exc}")
             resp = api.json_response(500, {"error": "internal error"})
         if resp is not None:
+            if idem and method in ("POST", "PUT", "DELETE"):
+                self.ctx.idempotency.put(actor, idem, resp)
             self._send(resp, head_only=(method == "HEAD"))
         elif method in ("GET", "HEAD"):
             self._send_static(parsed.path, head_only=(method == "HEAD"))

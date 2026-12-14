@@ -11,15 +11,20 @@ from __future__ import annotations
 import dataclasses
 import json
 import subprocess
+import time
 import urllib.parse
+import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from .. import __version__
 from .. import config, config_write
 from ..github import GitHubError
-from . import audit, gh
-from .auth import SESSION_COOKIE, token_ok
+from . import audit, gh, openapi
+from .auth import API_SCOPES, SESSION_COOKIE, ApiKey, token_ok
 from .provision import ProvisionError, runner_name_from_unit
+
+_REQUEST_ID: ContextVar[str] = ContextVar("huskarl_request_id", default="")
 
 
 @dataclass
@@ -31,12 +36,59 @@ class Response:
 
 
 def json_response(status: int, obj, headers=None) -> Response:
+    out = list(headers or ())
+    rid = _REQUEST_ID.get()
+    if rid and not any(k.lower() == "x-request-id" for k, _ in out):
+        out.append(("X-Request-ID", rid))
     return Response(
         status,
         json.dumps(obj, sort_keys=True).encode("utf-8"),
         "application/json",
-        list(headers or ()),
+        out,
     )
+
+
+def _error(status: int, message: str, code: str | None = None,
+           headers=None) -> Response:
+    obj: dict = {"error": message}
+    if code:
+        obj["code"] = code
+    rid = _REQUEST_ID.get()
+    if rid:
+        obj["request_id"] = rid
+    return json_response(status, obj, headers)
+
+
+def _request_id(headers) -> str:
+    raw = headers.get("X-Request-ID", "") or ""
+    clean = "".join(c for c in raw if c.isalnum() or c in "-._")[:128]
+    return clean or uuid.uuid4().hex
+
+
+def _allows(scopes, scope: str) -> bool:
+    if "admin" in scopes:
+        return True
+    if scope == "read":
+        return bool(scopes)
+    if scope == "control":
+        return "control" in scopes
+    return scope in scopes
+
+
+@dataclass(frozen=True)
+class Auth:
+    """Verified caller identity for one request."""
+
+    kind: str
+    sid: str | None = None
+    key_id: str = "operator"
+    key_name: str = "operator token"
+    scopes: tuple[str, ...] = ("admin",)
+
+
+def _actor(auth: Auth) -> dict:
+    return {"key_id": auth.key_id, "key_name": auth.key_name,
+            "request_id": _REQUEST_ID.get()}
 
 
 _PLACEHOLDER = """<!doctype html>
@@ -85,21 +137,53 @@ def _bearer(headers) -> str | None:
     return None
 
 
-def _auth(ctx, method: str, headers):
-    """('bearer', None) / ('session', sid) or an error Response."""
+def _auth(ctx, method: str, headers) -> Auth | Response:
+    """Verified caller identity, or an error Response."""
     bearer = _bearer(headers)
     if bearer is not None:
         if token_ok(ctx.token, bearer):
-            return "bearer", None
-        return json_response(401, {"error": "invalid token"})
+            key = ApiKey(id="operator", name="operator token",
+                         scopes=("admin",),
+                         rate_limit=ctx.config.web.api_rate_limit)
+        else:
+            key = ctx.api_keys.verify(bearer) if ctx.api_keys else None
+            if key is None:
+                return _error(401, "invalid token", "invalid_token")
+        limiter = ctx.api_limiter
+        limit = key.rate_limit or ctx.config.web.api_rate_limit
+        ok, retry = limiter.allow(key.id, limit) if limiter else (True, 0.0)
+        if not ok:
+            return _error(429, "rate limit exceeded", "rate_limited",
+                          [("Retry-After", str(max(1, int(retry + 0.999))))])
+        return Auth("bearer", key_id=key.id, key_name=key.name,
+                    scopes=tuple(key.scopes))
 
     sid = _cookies(headers.get("Cookie", "")).get(SESSION_COOKIE)
     if not ctx.sessions.csrf_for(sid):
-        return json_response(401, {"error": "authentication required"})
+        return _error(401, "authentication required", "authentication_required")
     if method in ("POST", "PUT", "PATCH", "DELETE"):
         if not ctx.sessions.csrf_ok(sid, headers.get("X-CSRF-Token")):
-            return json_response(403, {"error": "invalid CSRF token"})
-    return "session", sid
+            return _error(403, "invalid CSRF token", "invalid_csrf")
+    return Auth("session", sid=sid, key_id="operator",
+                key_name="operator session", scopes=("admin",))
+
+
+def _required_scope(method: str, path: str) -> str | None:
+    """Minimum scope for a route; None means auth is enough."""
+    if path.startswith("/api/keys"):
+        return "admin"
+    if path.startswith("/api/setup") or path.startswith("/api/gh/accounts"):
+        return "admin"
+    if path.startswith("/api/config") or path in (
+            "/api/system/daemon-reload", "/api/config/reload"):
+        return "admin"
+    if path.startswith("/api/runners/") and method == "DELETE":
+        return "admin"
+    if path in ("/api/logout", "/api/session"):
+        return "read"
+    if method in ("GET", "HEAD"):
+        return "read"
+    return "control"
 
 
 _KNOWN = {
@@ -117,12 +201,22 @@ _KNOWN = {
     "/api/logs": {"GET"},
     "/api/system/daemon-reload": {"POST"},
     "/api/config/reload": {"POST"},
+    "/api/openapi.json": {"GET"},
+    "/api/capabilities": {"GET"},
+    "/api/keys": {"GET", "POST"},
 }
 
 
 def handle(ctx, method: str, path: str, query: str, body: bytes,
            headers, client_ip: str) -> Response | None:
     """Route an API request; None means "not an API path, serve static"."""
+    _REQUEST_ID.set(_request_id(headers))
+    if (path.startswith("/api/") and method in ("POST", "PUT", "PATCH", "DELETE")
+            and body):
+        ctype = (headers.get("Content-Type", "") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            return _error(415, "Content-Type must be application/json",
+                          "unsupported_media_type")
     if path == "/api/healthz":
         if method not in ("GET", "HEAD"):
             return json_response(405, {"error": "method not allowed"})
@@ -138,24 +232,52 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
     auth = _auth(ctx, method, headers)
     if isinstance(auth, Response):
         return auth
-    kind, sid = auth
+    kind, sid = auth.kind, auth.sid
+    required = _required_scope(method, path)
+    if required and not _allows(auth.scopes, required):
+        return _error(403, f"{required} scope required", "forbidden")
+
+    if path == "/api/openapi.json" and method in ("GET", "HEAD"):
+        return json_response(200, openapi.spec())
+    if path == "/api/capabilities" and method in ("GET", "HEAD"):
+        return json_response(200, {
+            "version": __version__,
+            "scopes": list(API_SCOPES),
+            "api_rate_limit": ctx.config.web.api_rate_limit,
+            "auth": ["bearer", "session"],
+            "features": {"api_keys": True, "openapi": True,
+                         "idempotency": True},
+        })
+    if path == "/api/keys":
+        if method == "GET":
+            return _list_keys(ctx)
+        if method == "POST":
+            return _create_key(ctx, body, client_ip, auth)
+    if path.startswith("/api/keys/"):
+        parts = path.split("/")
+        if len(parts) == 4 and method == "DELETE":
+            return _revoke_key(ctx, urllib.parse.unquote(parts[3]),
+                               client_ip, auth)
+        if len(parts) == 5 and parts[4] == "rotate" and method == "POST":
+            return _rotate_key(ctx, urllib.parse.unquote(parts[3]),
+                               client_ip, auth)
 
     if path == "/api/runners" and method == "POST":
-        return _create_runner(ctx, body, client_ip)
+        return _create_runner(ctx, body, client_ip, auth)
     if path.startswith("/api/runners/") and method == "POST":
         parts = path.split("/")
         if len(parts) == 5:
             unit = urllib.parse.unquote(parts[3])
             if parts[4] == "activate":
-                return _activate_runner(ctx, unit, body, client_ip)
+                return _activate_runner(ctx, unit, body, client_ip, auth)
             if parts[4] == "deactivate":
-                return _deactivate_runner(ctx, unit, client_ip)
+                return _deactivate_runner(ctx, unit, client_ip, auth)
     if path.startswith("/api/runners/") and method == "DELETE":
         parts = path.split("/")
         if len(parts) == 4:
             unit = urllib.parse.unquote(parts[3])
             confirm = urllib.parse.parse_qs(query).get("confirm", [""])[0]
-            return _discard_runner(ctx, unit, confirm, client_ip)
+            return _discard_runner(ctx, unit, confirm, client_ip, auth)
     if path == "/api/jobs" and method == "GET":
         return json_response(200, {"jobs": ctx.jobs.list() if ctx.jobs else []})
     if path.startswith("/api/jobs/"):
@@ -173,34 +295,37 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
         parts = path.split("/")
         if len(parts) == 5 and parts[4] in ("start", "stop", "enable", "disable"):
             unit = urllib.parse.unquote(parts[3])
-            return _control(ctx, f"{parts[4]}_unit", client_ip, {"unit": unit})
+            return _control(ctx, f"{parts[4]}_unit", client_ip,
+                            {"unit": unit}, auth)
     if path.startswith("/api/scopes/") and method == "POST":
         parts = path.split("/")
         if len(parts) == 5:
             scope = urllib.parse.unquote(parts[3])
             action = parts[4]
             if action in ("pause", "resume", "drain"):
-                return _control(ctx, f"{action}_scope", client_ip, {"scope": scope})
+                return _control(ctx, f"{action}_scope", client_ip,
+                                {"scope": scope}, auth)
             if action == "target":
                 data = _json_body(body)
                 if isinstance(data, Response):
                     return data
                 return _control(ctx, "set_scope_target", client_ip,
-                                {"scope": scope, "target": data.get("target")})
+                                {"scope": scope, "target": data.get("target")},
+                                auth)
 
     if path in _KNOWN and method not in _KNOWN[path]:
         return json_response(405, {"error": "method not allowed"})
 
     if path == "/api/system/daemon-reload":
-        return _control(ctx, "daemon_reload", client_ip, {})
+        return _control(ctx, "daemon_reload", client_ip, {}, auth)
     if path == "/api/config/reload":
-        return _control(ctx, "reload_config", client_ip, {})
+        return _control(ctx, "reload_config", client_ip, {}, auth)
     if path == "/api/logout":
         return _logout(ctx, kind, sid, client_ip)
     if path == "/api/config":
         if method == "GET":
             return _read_config(ctx)
-        return _write_config(ctx, body, client_ip)
+        return _write_config(ctx, body, client_ip, auth)
     if path == "/api/logs":
         return _logs(query)
     if path == "/api/session":
@@ -210,7 +335,7 @@ def handle(ctx, method: str, path: str, query: str, body: bytes,
                                    "gh_account": ctx.config.web.gh_account})
     if path == "/api/setup":
         if method == "POST":
-            return _save_setup(ctx, body, client_ip)
+            return _save_setup(ctx, body, client_ip, auth)
         return _setup(ctx)
     if path == "/api/gh/accounts":
         return _gh_accounts(ctx)
@@ -314,7 +439,8 @@ _SETUP_TEXT_FIELDS = ("gh_host", "gh_account", "gh_config_dir",
                       "runner_root", "runner_user", "runner_version")
 
 
-def _save_setup(ctx, body: bytes, client_ip: str) -> Response:
+def _save_setup(ctx, body: bytes, client_ip: str,
+                auth: Auth | None = None) -> Response:
     """Persist first-run settings from the onboarding wizard."""
     path = ctx.config_path
     if not path:
@@ -367,7 +493,8 @@ def _save_setup(ctx, body: bytes, client_ip: str) -> Response:
     audit.record(ctx.audit_file, "setup:save", target=path, client_ip=client_ip,
                  gh_account=changes.get("gh_account", ctx.config.web.gh_account),
                  result="ok" if ok else "fail",
-                 params={"keys": sorted(changes)})
+                 params={"keys": sorted(changes)},
+                 **(_actor(auth) if auth is not None else {}))
     return json_response(200 if ok else 409, {
         "ok": bool(ok),
         "reload": reload_result,
@@ -399,7 +526,8 @@ def _read_config(ctx) -> Response:
     return json_response(200, {"path": path, "text": text})
 
 
-def _write_config(ctx, body: bytes, client_ip: str) -> Response:
+def _write_config(ctx, body: bytes, client_ip: str,
+                  auth: Auth | None = None) -> Response:
     path = ctx.config_path
     if not path:
         return json_response(503, {"error": "config path unavailable"})
@@ -425,7 +553,8 @@ def _write_config(ctx, body: bytes, client_ip: str) -> Response:
     ok = not isinstance(reload_result, dict) or reload_result.get("ok", True)
     audit.record(ctx.audit_file, "config:write", target=path,
                  client_ip=client_ip, gh_account=ctx.config.web.gh_account,
-                 result="ok" if ok else "fail", params={"bytes": len(text)})
+                 result="ok" if ok else "fail", params={"bytes": len(text)},
+                 **(_actor(auth) if auth is not None else {}))
     return json_response(200 if ok else 409,
                          {"ok": bool(ok), "reload": reload_result})
 
@@ -463,9 +592,11 @@ def _json_body(body: bytes) -> dict | Response:
     return data
 
 
-def _control(ctx, kind: str, client_ip: str, params: dict) -> Response:
+def _control(ctx, kind: str, client_ip: str, params: dict,
+             auth: Auth | None = None) -> Response:
     """Submit a mutation to the daemon and wait briefly for its result."""
     target = params.get("unit") or params.get("scope") or ""
+    actor = _actor(auth) if auth is not None else {}
     if ctx.control is None:
         return json_response(503, {"error": "control API unavailable"})
     future = ctx.control(kind, **params)
@@ -474,19 +605,21 @@ def _control(ctx, kind: str, client_ip: str, params: dict) -> Response:
     except TimeoutError:
         audit.record(ctx.audit_file, f"control:{kind}", target=target,
                      result="pending", client_ip=client_ip,
-                     gh_account=ctx.config.web.gh_account, params=params)
+                     gh_account=ctx.config.web.gh_account, params=params,
+                     **actor)
         return json_response(202, {"status": "accepted",
                                    "message": "command is still running"})
     except Exception as exc:  # noqa: BLE001 - reported to the caller
         audit.record(ctx.audit_file, f"control:{kind}", target=target,
                      result="error", client_ip=client_ip,
-                     gh_account=ctx.config.web.gh_account, params=params)
+                     gh_account=ctx.config.web.gh_account, params=params,
+                     **actor)
         return json_response(400, {"error": str(exc)})
 
     ok = bool(result.get("ok", True)) if isinstance(result, dict) else bool(result)
     audit.record(ctx.audit_file, f"control:{kind}", target=target,
                  result="ok" if ok else "fail", client_ip=client_ip,
-                 gh_account=ctx.config.web.gh_account, params=params)
+                 gh_account=ctx.config.web.gh_account, params=params, **actor)
     payload = result if isinstance(result, dict) else {"ok": ok}
     return json_response(200 if ok else 409, payload)
 
@@ -499,12 +632,15 @@ def _job_accepted(job) -> Response:
     return json_response(202, {"status": "accepted", "job": job.snapshot()})
 
 
-def _audit_job(ctx, action: str, target: str, client_ip: str, params: dict) -> None:
+def _audit_job(ctx, action: str, target: str, client_ip: str, params: dict,
+               auth: Auth | None = None) -> None:
+    actor = _actor(auth) if auth is not None else {}
     audit.record(ctx.audit_file, action, target=target, client_ip=client_ip,
-                 gh_account=ctx.config.web.gh_account, params=params)
+                 gh_account=ctx.config.web.gh_account, params=params, **actor)
 
 
-def _create_runner(ctx, body: bytes, client_ip: str) -> Response:
+def _create_runner(ctx, body: bytes, client_ip: str,
+                   auth: Auth | None = None) -> Response:
     if ctx.runner_ops is None:
         return _jobs_unavailable()
     data = _json_body(body)
@@ -524,11 +660,12 @@ def _create_runner(ctx, body: bytes, client_ip: str) -> Response:
     except ProvisionError as exc:
         return json_response(400, {"error": str(exc)})
     _audit_job(ctx, "job:create", name, client_ip,
-               {"scope": scope, "labels": labels})
+               {"scope": scope, "labels": labels}, auth)
     return _job_accepted(job)
 
 
-def _activate_runner(ctx, unit: str, body: bytes, client_ip: str) -> Response:
+def _activate_runner(ctx, unit: str, body: bytes, client_ip: str,
+                     auth: Auth | None = None) -> Response:
     if ctx.runner_ops is None:
         return _jobs_unavailable()
     data = _json_body(body)
@@ -550,24 +687,26 @@ def _activate_runner(ctx, unit: str, body: bytes, client_ip: str) -> Response:
         job = ctx.runner_ops.activate(scope, name, labels)
     except ProvisionError as exc:
         return json_response(400, {"error": str(exc)})
-    _audit_job(ctx, "job:activate", unit, client_ip, {"scope": scope})
+    _audit_job(ctx, "job:activate", unit, client_ip, {"scope": scope}, auth)
     return _job_accepted(job)
 
 
-def _deactivate_runner(ctx, unit: str, client_ip: str) -> Response:
-    stopped = _control(ctx, "stop_unit", client_ip, {"unit": unit})
+def _deactivate_runner(ctx, unit: str, client_ip: str,
+                       auth: Auth | None = None) -> Response:
+    stopped = _control(ctx, "stop_unit", client_ip, {"unit": unit}, auth)
     if stopped.status != 200:
         return stopped
-    return _control(ctx, "disable_unit", client_ip, {"unit": unit})
+    return _control(ctx, "disable_unit", client_ip, {"unit": unit}, auth)
 
 
-def _discard_runner(ctx, unit: str, confirm: str, client_ip: str) -> Response:
+def _discard_runner(ctx, unit: str, confirm: str, client_ip: str,
+                    auth: Auth | None = None) -> Response:
     if ctx.runner_ops is None:
         return _jobs_unavailable()
     if not confirm:
         return json_response(400, {"error": "confirm=<runner name> is required"})
     job = ctx.runner_ops.discard(unit, confirm)
-    _audit_job(ctx, "job:discard", unit, client_ip, {"confirm": confirm})
+    _audit_job(ctx, "job:discard", unit, client_ip, {"confirm": confirm}, auth)
     return _job_accepted(job)
 
 
@@ -609,3 +748,75 @@ def _runners(ctx) -> Response:
         "installed": sorted(installed),
         "orphans": sorted(installed - configured_units),
     })
+
+
+def _keys_unavailable() -> Response:
+    return json_response(503, {"error": "API key store unavailable"})
+
+
+def _list_keys(ctx) -> Response:
+    if ctx.api_keys is None:
+        return _keys_unavailable()
+    return json_response(200, {"keys": ctx.api_keys.list()})
+
+
+def _create_key(ctx, body: bytes, client_ip: str, auth: Auth) -> Response:
+    if ctx.api_keys is None:
+        return _keys_unavailable()
+    data = _json_body(body)
+    if isinstance(data, Response):
+        return data
+    name = data.get("name")
+    scopes = data.get("scopes")
+    if not isinstance(name, str) or not name.strip():
+        return json_response(400, {"error": "name is required"})
+    if not isinstance(scopes, list) or not all(isinstance(s, str) for s in scopes):
+        return json_response(400, {"error": "scopes must be a list of strings"})
+    expires_at = data.get("expires_at")
+    if expires_at is not None and (isinstance(expires_at, bool)
+                                   or not isinstance(expires_at, (int, float))):
+        return json_response(400, {"error": "expires_at must be an epoch timestamp"})
+    expires_days = data.get("expires_days")
+    if expires_days is not None:
+        if (isinstance(expires_days, bool)
+                or not isinstance(expires_days, (int, float))
+                or expires_days <= 0):
+            return json_response(400, {"error": "expires_days must be positive"})
+        expires_at = time.time() + float(expires_days) * 86400
+    rate_limit = data.get("rate_limit", ctx.config.web.api_rate_limit)
+    if isinstance(rate_limit, bool) or not isinstance(rate_limit, int):
+        return json_response(400, {"error": "rate_limit must be an integer"})
+    try:
+        record, secret = ctx.api_keys.create(
+            name, scopes, expires_at=expires_at, rate_limit=rate_limit)
+    except ValueError as exc:
+        return json_response(400, {"error": str(exc)})
+    audit.record(ctx.audit_file, "apikey:create", target=record["id"],
+                 client_ip=client_ip, gh_account=ctx.config.web.gh_account,
+                 params={"name": record["name"], "scopes": record["scopes"]},
+                 **_actor(auth))
+    return json_response(201, {"ok": True, "key": record, "secret": secret})
+
+
+def _revoke_key(ctx, key_id: str, client_ip: str, auth: Auth) -> Response:
+    if ctx.api_keys is None:
+        return _keys_unavailable()
+    if not ctx.api_keys.revoke(key_id):
+        return json_response(404, {"error": "unknown API key"})
+    audit.record(ctx.audit_file, "apikey:revoke", target=key_id,
+                 client_ip=client_ip, gh_account=ctx.config.web.gh_account,
+                 **_actor(auth))
+    return json_response(200, {"ok": True, "id": key_id, "revoked": True})
+
+
+def _rotate_key(ctx, key_id: str, client_ip: str, auth: Auth) -> Response:
+    if ctx.api_keys is None:
+        return _keys_unavailable()
+    rotated = ctx.api_keys.rotate(key_id)
+    if rotated is None:
+        return json_response(404, {"error": "unknown or revoked API key"})
+    record, secret = rotated
+    audit.record(ctx.audit_file, "apikey:rotate", target=key_id,
+                 client_ip=client_ip, gh_account=ctx.config.web.gh_account,
+                 **_actor(auth))
+    return json_response(200, {"ok": True, "key": record, "secret": secret})
