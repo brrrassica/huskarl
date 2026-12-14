@@ -6,6 +6,7 @@ import {
   setCsrf,
   type Job,
   type Override,
+  type Plan,
   type RunnerRow,
   type ScopeConfig,
   type ScopeSnap,
@@ -178,6 +179,56 @@ function sortUnits(units: ScopeSnap["units"]): ScopeSnap["units"] {
     if (aActive !== bActive) return aActive ? -1 : 1;
     return a.unit.localeCompare(b.unit, undefined, { numeric: true });
   });
+}
+
+function PlanCard({ plan, at }: { plan: Plan; at: number }) {
+  const shown = plan.actions.slice(0, 20);
+  const wanted = Object.entries(plan.want);
+  const notes = Object.entries(plan.notes);
+  return (
+    <section className="card">
+      <header className="card-head">
+        <div>
+          <h2>Last plan</h2>
+          <span className="muted">
+            {fmtTime(at)} · {plan.actions.length} action{plan.actions.length === 1 ? "" : "s"}
+          </span>
+        </div>
+        {wanted.length ? (
+          <div className="badges">
+            {wanted.map(([scope, count]) => (
+              <span key={scope} className="badge">{scope} → {count}</span>
+            ))}
+          </div>
+        ) : null}
+      </header>
+      {plan.actions.length === 0 ? (
+        <p className="muted">Nothing to change; the fleet matches the target.</p>
+      ) : (
+        <ul className="plan-list">
+          {shown.map((action, index) => (
+            <li key={`${action.verb}-${action.unit}-${index}`}>
+              <span className={`badge ${action.verb === "stop" ? "badge-warn" : "badge-active"}`}>
+                {action.verb}
+              </span>
+              <span className="mono">{action.unit}</span>
+              <span className="muted">{action.scope}</span>
+            </li>
+          ))}
+          {plan.actions.length > shown.length ? (
+            <li className="muted">…and {plan.actions.length - shown.length} more</li>
+          ) : null}
+        </ul>
+      )}
+      {notes.length ? (
+        <div className="plan-notes">
+          {notes.map(([scope, note]) => (
+            <p key={scope} className="muted"><strong>{scope}</strong>: {note}</p>
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
 }
 
 function ScopeCard({
@@ -1157,6 +1208,8 @@ export default function App() {
                 icon="server"
               />
             </section>
+
+            {last ? <PlanCard plan={last.plan} at={last.at} /> : null}
 
             {!last ? (
               <section className="card">

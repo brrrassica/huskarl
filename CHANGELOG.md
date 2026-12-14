@@ -14,6 +14,8 @@ All notable changes to huskarl are documented here. The format follows
 - Audit view backed by `GET /api/audit`.
 - Adopt and discard actions for orphaned runner units, and an `unpin` scope
   action that clears a pin without resuming a paused scope.
+- The last reconcile plan is shown on the Overview instead of living only in
+  a tooltip.
 
 ### Changed
 
