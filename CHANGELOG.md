@@ -6,6 +6,11 @@ All notable changes to huskarl are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-14
+
+Bug, UX, interface and documentation fixes found in self-review, plus the
+Access and Audit views and orphan runner management.
+
 ### Added
 
 - Access view for the complete API-key lifecycle (create, rotate, revoke, with

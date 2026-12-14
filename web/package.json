@@ -1,7 +1,7 @@
 {
   "name": "huskarl-web",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "huskarl web UI",
   "type": "module",
   "scripts": {
