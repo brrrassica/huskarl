@@ -11,8 +11,15 @@ import { Icon } from "./icons";
 
 const SCOPES = ["read", "control", "admin"] as const;
 
+type Notice = { text: string; error?: boolean };
+
 function errText(exc: unknown): string {
   return exc instanceof Error ? exc.message : String(exc);
+}
+
+function NoticeLine({ notice }: { notice: Notice | null }) {
+  if (!notice) return null;
+  return <p className={notice.error ? "error-line" : "muted"}>{notice.text}</p>;
 }
 
 function fmtWhen(epoch?: number | null): string {
@@ -43,15 +50,17 @@ function ApiKeys() {
   const [expiresDays, setExpiresDays] = useState("");
   const [rateLimit, setRateLimit] = useState("");
   const [secret, setSecret] = useState<{ name: string; value: string } | null>(null);
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const notify = (text: string, error = false) => setNotice({ text, error });
 
   const load = useCallback(async () => {
     try {
       const result = await api.keys();
       setKeys(result.keys);
     } catch (exc) {
-      setMessage(errText(exc));
+      setNotice({ text: errText(exc), error: true });
     }
   }, []);
 
@@ -77,24 +86,33 @@ function ApiKeys() {
       rate_limit?: number;
     } = { name: name.trim(), scopes };
     const days = Number(expiresDays);
-    if (expiresDays.trim() && Number.isFinite(days) && days > 0) {
+    if (expiresDays.trim()) {
+      if (!Number.isFinite(days) || days <= 0) {
+        notify("Expiry must be a positive number of days.", true);
+        return;
+      }
       payload.expires_days = days;
     }
     const rate = Number(rateLimit);
-    if (rateLimit.trim() && Number.isInteger(rate) && rate > 0) {
+    if (rateLimit.trim()) {
+      if (!Number.isInteger(rate) || rate <= 0) {
+        notify("Requests per minute must be a positive whole number.", true);
+        return;
+      }
       payload.rate_limit = rate;
     }
     setBusy(true);
-    setMessage("");
+    setNotice(null);
     try {
       const result = await api.createKey(payload);
       setSecret({ name: result.key.name, value: result.secret });
       setName("");
+      setScopes(["read"]);
       setExpiresDays("");
       setRateLimit("");
       await load();
     } catch (exc) {
-      setMessage(errText(exc));
+      notify(errText(exc), true);
     } finally {
       setBusy(false);
     }
@@ -108,9 +126,9 @@ function ApiKeys() {
     try {
       await api.revokeKey(key.id);
       await load();
-      setMessage(`Revoked ${key.name}.`);
+      notify(`Revoked ${key.name}.`);
     } catch (exc) {
-      setMessage(errText(exc));
+      notify(errText(exc), true);
     } finally {
       setBusy(false);
     }
@@ -124,9 +142,10 @@ function ApiKeys() {
     try {
       const result = await api.rotateKey(key.id);
       setSecret({ name: result.key.name, value: result.secret });
+      setNotice(null);
       await load();
     } catch (exc) {
-      setMessage(errText(exc));
+      notify(errText(exc), true);
     } finally {
       setBusy(false);
     }
@@ -134,14 +153,14 @@ function ApiKeys() {
 
   async function copySecret(value: string) {
     if (!navigator.clipboard) {
-      setMessage("Copy is unavailable; select the secret manually.");
+      notify("Copy is unavailable; select the secret manually.", true);
       return;
     }
     try {
       await navigator.clipboard.writeText(value);
-      setMessage("Secret copied.");
+      notify("Secret copied.");
     } catch {
-      setMessage("Copy failed; select the secret manually.");
+      notify("Copy failed; select the secret manually.", true);
     }
   }
 
@@ -212,7 +231,7 @@ function ApiKeys() {
         </button>
       </form>
 
-      {message ? <p className="muted">{message}</p> : null}
+      <NoticeLine notice={notice} />
 
       {keys.length === 0 ? (
         <p className="muted">No API keys yet.</p>
@@ -224,6 +243,7 @@ function ApiKeys() {
                 <th>name</th>
                 <th>scopes</th>
                 <th>status</th>
+                <th>created</th>
                 <th>last used</th>
                 <th>expires</th>
                 <th>req/min</th>
@@ -241,6 +261,7 @@ function ApiKeys() {
                     </td>
                     <td>{key.scopes.join(", ")}</td>
                     <td><span className={state.className}>{state.label}</span></td>
+                    <td>{fmtWhen(key.created_at)}</td>
                     <td>{fmtWhen(key.last_used_at)}</td>
                     <td>{key.expires_at ? fmtWhen(key.expires_at) : "never"}</td>
                     <td>{key.rate_limit ?? "default"}</td>
@@ -273,15 +294,15 @@ function ApiKeys() {
 
 function Clients() {
   const [data, setData] = useState<ClientsResponse | null>(null);
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
   const [busy, setBusy] = useState("");
 
   const load = useCallback(async () => {
     try {
       setData(await api.clients());
-      setMessage("");
+      setNotice(null);
     } catch (exc) {
-      setMessage(errText(exc));
+      setNotice({ text: errText(exc), error: true });
     }
   }, []);
 
@@ -298,9 +319,9 @@ function Clients() {
     try {
       await api.revokeClient(session.id);
       await load();
-      setMessage("Session revoked.");
+      setNotice({ text: "Session revoked." });
     } catch (exc) {
-      setMessage(errText(exc));
+      setNotice({ text: errText(exc), error: true });
     } finally {
       setBusy("");
     }
@@ -326,7 +347,7 @@ function Clients() {
           {data.active_api_keys} active API key{data.active_api_keys === 1 ? "" : "s"}
         </p>
       ) : null}
-      {message ? <p className="muted">{message}</p> : null}
+      <NoticeLine notice={notice} />
 
       {data && data.sessions.length === 0 ? (
         <p className="muted">No connected clients.</p>
@@ -384,7 +405,7 @@ function Network({
   const [bind, setBind] = useState("");
   const [port, setPort] = useState("");
   const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   useEffect(() => {
     if (!setup) return;
@@ -405,21 +426,24 @@ function Network({
       portNumber < 1 ||
       portNumber > 65535
     ) {
-      setMessage("Enter at least one address and a port from 1 to 65535.");
+      setNotice({
+        text: "Enter at least one address and a port from 1 to 65535.",
+        error: true,
+      });
       return;
     }
     setBusy(true);
-    setMessage("");
+    setNotice(null);
     try {
       const result = await api.saveSetup({ bind: addresses, port: portNumber });
-      setMessage(
-        result.restart_required
+      setNotice({
+        text: result.restart_required
           ? "Saved. Restart huskarl to listen on the new address/port."
           : "Saved.",
-      );
+      });
       onSaved();
     } catch (exc) {
-      setMessage(errText(exc));
+      setNotice({ text: errText(exc), error: true });
     } finally {
       setBusy(false);
     }
@@ -457,7 +481,7 @@ function Network({
           {busy ? "Saving…" : "Save"}
         </button>
       </form>
-      {message ? <p className="muted">{message}</p> : null}
+      <NoticeLine notice={notice} />
     </section>
   );
 }
