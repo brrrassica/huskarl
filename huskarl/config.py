@@ -62,6 +62,8 @@ class Web:
     bind: tuple[str, ...] = ("127.0.0.1",)
     port: int = 6767
     token_file: str = "/etc/huskarl/web-token"
+    api_key_file: str = "/etc/huskarl/api-keys.json"
+    api_rate_limit: int = 120
     gh_host: str = "github.com"
     gh_account: str = ""
     gh_config_dir: str = ""
@@ -154,6 +156,8 @@ def _web(top: Any, nested: Any) -> Web:
         bind=tuple(b.strip() for b in bind_raw),
         port=port,
         token_file=path("token_file", "/etc/huskarl/web-token"),
+        api_key_file=path("api_key_file", "/etc/huskarl/api-keys.json"),
+        api_rate_limit=_int(raw, "api_rate_limit", 120, 1),
         gh_host=text("gh_host", "github.com"),
         gh_account=text("gh_account", "", allow_empty=True),
         gh_config_dir=gh_config_dir,

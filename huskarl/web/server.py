@@ -20,7 +20,13 @@ import urllib.parse
 from .. import log
 from ..config import Config
 from . import api
-from .auth import LoginLimiter, SessionStore, load_or_create_token
+from .auth import (
+    ApiKeyStore,
+    LoginLimiter,
+    RequestLimiter,
+    SessionStore,
+    load_or_create_token,
+)
 
 _STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 _MAX_BODY = 1 << 20
@@ -36,11 +42,14 @@ class Context:
     def __init__(self, get_config, token: str, sessions: SessionStore,
                  limiter: LoginLimiter, snapshot=None, control=None,
                  jobs=None, runner_ops=None, config_path=None,
-                 budget_refresh=None) -> None:
+                 budget_refresh=None, api_keys: ApiKeyStore | None = None,
+                 api_limiter: RequestLimiter | None = None) -> None:
         self._get_config = get_config
         self.token = token
         self.sessions = sessions
         self.limiter = limiter
+        self.api_keys = api_keys
+        self.api_limiter = api_limiter or RequestLimiter()
         self.snapshot = snapshot
         self.control = control
         self.jobs = jobs
@@ -224,6 +233,8 @@ class WebServer:
         self.config_path = config_path
         self.budget_refresh = budget_refresh
         self.token = load_or_create_token(config.web.token_file)
+        self.api_keys = ApiKeyStore(config.web.api_key_file)
+        self.api_limiter = RequestLimiter()
         self.sessions = SessionStore()
         self.limiter = LoginLimiter()
         self._servers: list[http.server.ThreadingHTTPServer] = []
@@ -260,7 +271,8 @@ class WebServer:
         ctx = Context(self._get_config, self.token, self.sessions,
                       self.limiter, self.snapshot, self.control,
                       self.jobs, self.runner_ops, self.config_path,
-                      self.budget_refresh)
+                      self.budget_refresh, api_keys=self.api_keys,
+                      api_limiter=self.api_limiter)
         port = self.config.web.port
         for addr in self._bind_addrs(self.config.web.bind):
             cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer
