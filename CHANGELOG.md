@@ -21,6 +21,8 @@ and safer mutations for LLM-driven control.
 - `/api/v1/...` as a stable alias for the existing `/api/...` routes.
 - `Idempotency-Key` support for mutation retries.
 - `?dry_run=1` previews for control operations and runner lifecycle actions.
+- Two-phase confirmation tokens for runner discard: a preview endpoint issues
+  a short-lived, one-time token that the destructive request must present.
 - Optional native HTTPS via `web.tls_cert_file` and `web.tls_key_file`.
 - Automation access audit entries carrying key identity and request ids, plus
   `X-Request-ID` correlation on responses.
