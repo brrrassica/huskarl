@@ -24,6 +24,9 @@ All notable changes to huskarl are documented here. The format follows
   setuid/setgid/setgroups syscalls outright (breaking `runuser`/`sudo` too).
 - The Jobs view shows when each job was requested, started and finished, plus
   its duration, and jobs now expose a `started` timestamp in the API.
+- Provisioning adds a systemd drop-in to each runner unit that puts the runner
+  user's `~/.cargo/bin` on `PATH`, so jobs relying on a user-installed Rust
+  toolchain (e.g. `espup install`) find `rustup`/`cargo`.
 
 ## [0.1.3] - 2026-12-14
 
