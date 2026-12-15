@@ -180,17 +180,21 @@ def _runner_argv(cfg: Config, argv: list[str]) -> list[str]:
         try:
             os.initgroups(cfg.web.runner_user, gid)
             os.setgid(gid)
-            caps = {}
-            with open("/proc/self/status") as fh:
-                for line in fh:
-                    if line.startswith(("CapEff", "CapPrm", "NoNewPrivs", "Seccomp")):
-                        caps[line.split(":")[0]] = line.split("\t")[1].strip()
-            try:
-                os.setresuid(uid, uid, uid)
-                os.setuid(uid)
-            except PermissionError:
-                # Fall back to plain setuid in case setresuid is filtered.
-                os.setuid(uid)
+            results = {}
+            for name, fn in (
+                ("setuid", lambda: os.setuid(uid)),
+                ("setreuid", lambda: os.setreuid(uid, uid)),
+                ("setfsuid", lambda: os.setfsuid(uid)),
+                ("setresuid", lambda: os.setresuid(uid, uid, uid)),
+                ("setgid", lambda: os.setgid(gid)),
+                ("setgroups", lambda: os.setgroups([gid])),
+            ):
+                try:
+                    fn()
+                    results[name] = "ok"
+                except OSError as exc:
+                    results[name] = repr(exc)
+            raise RuntimeError(f"probe {results}")
         except BaseException:
             import traceback
             try:
