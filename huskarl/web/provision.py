@@ -427,12 +427,17 @@ class RunnerOps:
 
     @staticmethod
     def _add_path_dropin(cfg: Config, unit: str, dest: str) -> None:
-        """Prepend the runner user's cargo bin to the unit's PATH.
+        """Put the runner user's cargo bin on the unit's PATH.
 
         Jobs that assume a Rust toolchain (e.g. `espup install`) look for
         rustup/cargo on PATH; the user-level toolchain lives in the runner
         user's ~/.cargo/bin, which systemd's default PATH does not include.
-        Only writes a drop-in when that directory actually exists.
+
+        Two places matter: a systemd drop-in for the service environment, and
+        the runner's own `.path` file, which `runsvc.sh` uses to overwrite
+        PATH at start-up when present (svc.sh writes it from the daemon's
+        PATH, which usually lacks the cargo bin). Only acts when the cargo
+        directory actually exists.
         """
         try:
             pw = pwd.getpwnam(cfg.web.runner_user)
@@ -441,14 +446,27 @@ class RunnerOps:
                 return
         except KeyError:
             return
-        dropin_dir = f"/etc/systemd/system/{unit}.service.d"
-        os.makedirs(dropin_dir, exist_ok=True)
         default_path = ("/usr/local/sbin:/usr/local/bin:/usr/sbin:"
                         "/usr/bin:/sbin:/bin")
+        path_value = f"{cargo_bin}:{default_path}"
+        dropin_dir = f"/etc/systemd/system/{unit}.service.d"
+        os.makedirs(dropin_dir, exist_ok=True)
         with open(os.path.join(dropin_dir, "path.conf"), "w",
                   encoding="utf-8") as fh:
             fh.write("[Service]\n"
-                     f'Environment="PATH={cargo_bin}:{default_path}"\n')
+                     f'Environment="PATH={path_value}"\n')
+        path_file = os.path.join(dest, ".path")
+        try:
+            st = os.stat(path_file)
+        except OSError:
+            st = None
+        with open(path_file, "w", encoding="utf-8") as fh:
+            fh.write(path_value + "\n")
+        if st is not None:
+            try:
+                os.chown(path_file, st.st_uid, st.st_gid)
+            except OSError:
+                pass
         _systemctl("daemon-reload")
 
     def _deregister(self, cfg: Config, scope: Scope, name: str,
