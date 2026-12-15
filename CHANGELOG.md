@@ -4,6 +4,15 @@ All notable changes to huskarl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.6] - 2026-12-15
+
+### Fixed
+
+- The provisioning PATH drop-in is now written to the correct
+  `<unit>.service.d` directory; it previously doubled the `.service` suffix
+  (`<unit>.service.service.d`), so systemd ignored it. The runner's `.path`
+  file still carried the fix, which is why job behaviour was unaffected.
+
 ## [0.1.5] - 2026-12-15
 
 ### Fixed

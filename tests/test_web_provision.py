@@ -368,6 +368,13 @@ def test_runner_name_helpers_and_labels():
         pass
 
 
+def test_dropin_dir_strips_service_suffix():
+    assert (provision._dropin_dir("actions.runner.o-r.n.service")
+            == "/etc/systemd/system/actions.runner.o-r.n.service.d")
+    assert (provision._dropin_dir("actions.runner.o-r.n")
+            == "/etc/systemd/system/actions.runner.o-r.n.service.d")
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

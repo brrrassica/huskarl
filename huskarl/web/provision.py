@@ -270,6 +270,12 @@ def with_unit(cfg: Config, scope_name: str, unit: str, add: bool) -> Config:
     return replace(cfg, scopes=tuple(scopes))
 
 
+def _dropin_dir(unit: str) -> str:
+    """Directory for a unit's systemd drop-ins (unit may carry '.service')."""
+    stem = unit[:-len(_UNIT_SUFFIX)] if unit.endswith(_UNIT_SUFFIX) else unit
+    return f"/etc/systemd/system/{stem}.service.d"
+
+
 class RunnerOps:
     """Job-submitting facade used by the web API."""
 
@@ -449,7 +455,7 @@ class RunnerOps:
         default_path = ("/usr/local/sbin:/usr/local/bin:/usr/sbin:"
                         "/usr/bin:/sbin:/bin")
         path_value = f"{cargo_bin}:{default_path}"
-        dropin_dir = f"/etc/systemd/system/{unit}.service.d"
+        dropin_dir = _dropin_dir(unit)
         os.makedirs(dropin_dir, exist_ok=True)
         with open(os.path.join(dropin_dir, "path.conf"), "w",
                   encoding="utf-8") as fh:
