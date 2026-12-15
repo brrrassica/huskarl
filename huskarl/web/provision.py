@@ -177,33 +177,9 @@ def _runner_argv(cfg: Config, argv: list[str]) -> list[str]:
     uid, gid, home = pw.pw_uid, pw.pw_gid, pw.pw_dir
 
     def _drop() -> None:  # in the forked child, before exec
-        try:
-            os.initgroups(cfg.web.runner_user, gid)
-            os.setgid(gid)
-            results = {}
-            for name, fn in (
-                ("setuid", lambda: os.setuid(uid)),
-                ("setreuid", lambda: os.setreuid(uid, uid)),
-                ("setfsuid", lambda: os.setfsuid(uid)),
-                ("setresuid", lambda: os.setresuid(uid, uid, uid)),
-                ("setgid", lambda: os.setgid(gid)),
-                ("setgroups", lambda: os.setgroups([gid])),
-            ):
-                try:
-                    fn()
-                    results[name] = "ok"
-                except OSError as exc:
-                    results[name] = repr(exc)
-            raise RuntimeError(f"probe {results}")
-        except BaseException:
-            import traceback
-            try:
-                with open("/var/log/huskarl-preexec.log", "a") as fh:
-                    fh.write(f"probe={results!r}\n")
-                    traceback.print_exc(file=fh)
-            except OSError:
-                pass
-            raise
+        os.initgroups(cfg.web.runner_user, gid)
+        os.setgid(gid)
+        os.setuid(uid)
 
     return argv, _drop, {"HOME": home, "USER": cfg.web.runner_user,
                          "LOGNAME": cfg.web.runner_user}
