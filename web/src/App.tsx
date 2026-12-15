@@ -587,7 +587,7 @@ function CreateRunner({
   );
 }
 
-function Jobs({ jobs, onCancel }: { jobs: Job[]; onCancel: (id: string) => void }) {
+function Jobs({ jobs, now, onCancel }: { jobs: Job[]; now: number; onCancel: (id: string) => void }) {
   return (
     <section className="card">
       <header className="card-head">
@@ -607,6 +607,8 @@ function Jobs({ jobs, onCancel }: { jobs: Job[]; onCancel: (id: string) => void 
               <tr>
                 <th>kind</th>
                 <th>status</th>
+                <th>requested / started / finished</th>
+                <th>duration</th>
                 <th>progress</th>
                 <th>actions</th>
               </tr>
@@ -614,10 +616,20 @@ function Jobs({ jobs, onCancel }: { jobs: Job[]; onCancel: (id: string) => void 
             <tbody>
               {jobs.map((job) => {
                 const latest = job.progress[job.progress.length - 1] ?? "";
+                const elapsed =
+                  (job.finished ?? now) - (job.started ?? job.created);
                 return (
                   <tr key={job.id}>
                     <td>{job.kind}</td>
                     <td className={`job-${job.status}`}>{job.status}</td>
+                    <td className="muted job-timing">
+                      <div>req {fmtTime(job.created)}</div>
+                      <div>start {job.started ? fmtTime(job.started) : "—"}</div>
+                      <div>end {job.finished ? fmtTime(job.finished) : "—"}</div>
+                    </td>
+                    <td className="muted">
+                      {job.status === "pending" ? "—" : fmtDuration(elapsed)}
+                    </td>
                     <td className="muted">
                       {job.error || latest || (job.status === "ok" ? "done" : "")}
                     </td>
@@ -1258,13 +1270,13 @@ export default function App() {
               onAdopt={onAdopt}
               onDiscard={onDiscard}
             />
-            <Jobs jobs={jobs.slice(0, 5)} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
+            <Jobs jobs={jobs.slice(0, 5)} now={now} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
           </div>
         ) : null}
 
         {view === "jobs" ? (
           <div className="view">
-            <Jobs jobs={jobs} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
+            <Jobs jobs={jobs} now={now} onCancel={(id) => void runControl(() => api.cancelJob(id))} />
           </div>
         ) : null}
 

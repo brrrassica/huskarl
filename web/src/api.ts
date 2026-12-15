@@ -39,6 +39,7 @@ export type Job = {
   result: unknown;
   error: string;
   created: number;
+  started: number | null;
   finished: number | null;
 };
 

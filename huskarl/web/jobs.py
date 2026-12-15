@@ -22,6 +22,7 @@ class Job:
         self.result = None
         self.error = ""
         self.created = time.time()
+        self.started: float | None = None
         self.finished: float | None = None
         self._cancel = threading.Event()
         self.future: concurrent.futures.Future | None = None
@@ -42,6 +43,7 @@ class Job:
             "result": self.result,
             "error": self.error,
             "created": self.created,
+            "started": self.started,
             "finished": self.finished,
         }
 
@@ -76,6 +78,7 @@ class JobRegistry:
     def _run(self, job: Job, fn) -> None:
         with self._lock:
             job.status = "running"
+            job.started = time.time()
 
         def progress(message: str) -> None:
             with self._lock:

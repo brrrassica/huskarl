@@ -140,6 +140,18 @@ def _run(argv: list[str], cwd: str | None = None, timeout: float = 600.0,
         raise ProvisionError(f"{os.path.basename(argv[0])} failed: {exc}") from exc
 
 
+def _runner_argv(cfg: Config, argv: list[str]) -> list[str]:
+    """Run a runner-tree script as the runner user, never as root.
+
+    config.sh refuses to run as root ("Must not run with sudo"), and the
+    daemon typically runs as root. ``runuser`` is used rather than ``sudo``
+    because sudo leaves SUDO_USER set, which config.sh also rejects.
+    """
+    if os.geteuid() != 0 or cfg.web.runner_user == "root":
+        return argv
+    return ["runuser", "-u", cfg.web.runner_user, "--", *argv]
+
+
 def _systemctl(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
     return _run(["systemctl", *args], timeout=timeout)
 
@@ -340,7 +352,7 @@ class RunnerOps:
                     "--work", "_work"]
             if labels:
                 argv += ["--labels", ",".join(labels)]
-            cp = _run(argv, cwd=dest, timeout=300)
+            cp = _run(_runner_argv(cfg, argv), cwd=dest, timeout=300)
             if cp.returncode != 0:
                 raise ProvisionError(
                     "config.sh failed: " + _redact(cp.stderr or cp.stdout, token))
@@ -391,7 +403,7 @@ class RunnerOps:
 
         removed = False
         if token and os.path.isfile(os.path.join(dest, "config.sh")):
-            cp = _run(["./config.sh", "remove", "--token", token],
+            cp = _run(_runner_argv(cfg, ["./config.sh", "remove", "--token", token]),
                       cwd=dest, timeout=120)
             removed = cp.returncode == 0
             if not removed:
