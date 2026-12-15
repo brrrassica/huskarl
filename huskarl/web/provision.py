@@ -150,9 +150,11 @@ def _run_as_runner(cfg: Config, argv: list[str], cwd: str | None = None,
             return subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
                                   timeout=timeout, check=False, env=env,
                                   preexec_fn=preexec)
-        except (subprocess.TimeoutExpired, OSError) as exc:
+        except (subprocess.TimeoutExpired, OSError, subprocess.SubprocessError) as exc:
+            cause = getattr(exc, "__cause__", None) or getattr(exc, "__context__", None)
+            detail = f" ({type(cause).__name__}: {cause})" if cause else f" ({exc})"
             raise ProvisionError(
-                f"{os.path.basename(argv[0])} failed: {exc}") from exc
+                f"{os.path.basename(argv[0])} failed: {detail}") from exc
     return _run(argv, cwd=cwd, timeout=timeout)
 
 
