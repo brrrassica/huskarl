@@ -6,15 +6,22 @@ All notable changes to huskarl are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Provisioned runners can be registered with extra GitHub labels via the
+  `POST /api/runners` `labels` field, so repo workflows pinned to
+  `[self-hosted, opencode-sam, <scope>]` pick them up instead of
+  GitHub-hosted runners.
+
 ### Fixed
 
 - Runner provisioning no longer runs `config.sh` as root (it refuses to run
   with sudo); when the daemon runs as root it now drops to the configured
-  runner user in-process via a `preexec` setuid hook. This requires the
-  service to allow the setuid/setgid syscalls: if the unit sets
-  `RestrictSUIDSGID=yes`, add a drop-in override with
-  `RestrictSUIDSGID=no` (seccomp blocks those syscalls even for a process
-  holding `cap_setuid`, and also breaks `runuser`/`sudo`).
+  runner user in-process via a `preexec` setuid hook. Note: the shipped unit
+  now sets `NoNewPrivileges=no` and `RestrictSUIDSGID=no` — under
+  `NoNewPrivileges=yes` the daemon's setuid(2) fails with EPERM even for
+  root holding `cap_setuid`, and `RestrictSUIDSGID=yes` seccomp-blocks the
+  setuid/setgid/setgroups syscalls outright (breaking `runuser`/`sudo` too).
 - The Jobs view shows when each job was requested, started and finished, plus
   its duration, and jobs now expose a `started` timestamp in the API.
 
