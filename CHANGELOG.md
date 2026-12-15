@@ -6,6 +6,13 @@ All notable changes to huskarl are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Runner provisioning no longer runs `config.sh` as root (it refuses to run
+  with sudo); the daemon drops to the configured runner user instead.
+- The Jobs view shows when each job was requested, started and finished, plus
+  its duration, and jobs now expose a `started` timestamp in the API.
+
 ## [0.1.3] - 2026-12-14
 
 Bug, UX, interface and documentation fixes found in self-review, plus the
