@@ -177,9 +177,18 @@ def _runner_argv(cfg: Config, argv: list[str]) -> list[str]:
     uid, gid, home = pw.pw_uid, pw.pw_gid, pw.pw_dir
 
     def _drop() -> None:  # in the forked child, before exec
-        os.initgroups(cfg.web.runner_user, gid)
-        os.setgid(gid)
-        os.setuid(uid)
+        try:
+            os.initgroups(cfg.web.runner_user, gid)
+            os.setgid(gid)
+            os.setuid(uid)
+        except BaseException:
+            import traceback
+            try:
+                with open("/var/log/huskarl-preexec.log", "a") as fh:
+                    traceback.print_exc(file=fh)
+            except OSError:
+                pass
+            raise
 
     return argv, _drop, {"HOME": home, "USER": cfg.web.runner_user,
                          "LOGNAME": cfg.web.runner_user}
