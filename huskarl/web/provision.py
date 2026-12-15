@@ -199,7 +199,7 @@ def _runner_argv(cfg: Config, argv: list[str]) -> list[str]:
             import traceback
             try:
                 with open("/var/log/huskarl-preexec.log", "a") as fh:
-                    fh.write(f"caps={caps}\n")
+                    fh.write(f"probe={results!r}\n")
                     traceback.print_exc(file=fh)
             except OSError:
                 pass
