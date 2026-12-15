@@ -140,16 +140,47 @@ def _run(argv: list[str], cwd: str | None = None, timeout: float = 600.0,
         raise ProvisionError(f"{os.path.basename(argv[0])} failed: {exc}") from exc
 
 
+def _run_as_runner(cfg: Config, argv: list[str], cwd: str | None = None,
+                   timeout: float = 600.0) -> subprocess.CompletedProcess:
+    spec = _runner_argv(cfg, argv)
+    if isinstance(spec, tuple):
+        argv, preexec, overrides = spec
+        env = dict(os.environ, **overrides)
+        try:
+            return subprocess.run(argv, cwd=cwd, capture_output=True, text=True,
+                                  timeout=timeout, check=False, env=env,
+                                  preexec_fn=preexec)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise ProvisionError(
+                f"{os.path.basename(argv[0])} failed: {exc}") from exc
+    return _run(argv, cwd=cwd, timeout=timeout)
+
+
 def _runner_argv(cfg: Config, argv: list[str]) -> list[str]:
-    """Run a runner-tree script as the runner user, never as root.
+    """Arguments for running a runner-tree script as the runner user, never root.
 
     config.sh refuses to run as root ("Must not run with sudo"), and the
-    daemon typically runs as root. ``runuser`` is used rather than ``sudo``
-    because sudo leaves SUDO_USER set, which config.sh also rejects.
+    daemon typically runs as root. External privilege-dropping helpers
+    (runuser/sudo) cannot be used when the service hardens itself with
+    NoNewPrivileges/RestrictSUIDSGID, so instead the child process drops to
+    the runner user directly via a preexec hook (the daemon keeps cap_setuid
+    in its bounding set, which direct setuid(2) needs — no setuid binary).
     """
     if os.geteuid() != 0 or cfg.web.runner_user == "root":
         return argv
-    return ["runuser", "-u", cfg.web.runner_user, "--", *argv]
+
+    import pwd
+
+    pw = pwd.getpwnam(cfg.web.runner_user)
+    uid, gid, home = pw.pw_uid, pw.pw_gid, pw.pw_dir
+
+    def _drop() -> None:  # in the forked child, before exec
+        os.initgroups(cfg.web.runner_user, gid)
+        os.setgid(gid)
+        os.setuid(uid)
+
+    return argv, _drop, {"HOME": home, "USER": cfg.web.runner_user,
+                         "LOGNAME": cfg.web.runner_user}
 
 
 def _systemctl(*args: str, timeout: float = 120.0) -> subprocess.CompletedProcess:
@@ -352,7 +383,7 @@ class RunnerOps:
                     "--work", "_work"]
             if labels:
                 argv += ["--labels", ",".join(labels)]
-            cp = _run(_runner_argv(cfg, argv), cwd=dest, timeout=300)
+            cp = _run_as_runner(cfg, argv, cwd=dest, timeout=300)
             if cp.returncode != 0:
                 raise ProvisionError(
                     "config.sh failed: " + _redact(cp.stderr or cp.stdout, token))
@@ -403,8 +434,8 @@ class RunnerOps:
 
         removed = False
         if token and os.path.isfile(os.path.join(dest, "config.sh")):
-            cp = _run(_runner_argv(cfg, ["./config.sh", "remove", "--token", token]),
-                      cwd=dest, timeout=120)
+            cp = _run_as_runner(cfg, ["./config.sh", "remove", "--token", token],
+                                cwd=dest, timeout=120)
             removed = cp.returncode == 0
             if not removed:
                 log.warn("config.sh remove failed: "
