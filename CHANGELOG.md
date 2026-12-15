@@ -4,6 +4,16 @@ All notable changes to huskarl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.5] - 2026-12-15
+
+### Fixed
+
+- Runner provisioning now also writes the runner's own `.path` file (not just
+  a systemd `PATH` drop-in) when adding the runner user's `~/.cargo/bin`, since
+  `runsvc.sh` overwrites `PATH` from `.path` at start-up when that file exists.
+  Without this, jobs needing a user-installed Rust toolchain (e.g.
+  `espup install`) still failed with "Rust is not installed".
+
 ## [0.1.4] - 2026-12-15
 
 ### Added
