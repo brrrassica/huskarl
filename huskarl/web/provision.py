@@ -180,11 +180,22 @@ def _runner_argv(cfg: Config, argv: list[str]) -> list[str]:
         try:
             os.initgroups(cfg.web.runner_user, gid)
             os.setgid(gid)
-            os.setuid(uid)
+            caps = {}
+            with open("/proc/self/status") as fh:
+                for line in fh:
+                    if line.startswith(("CapEff", "CapPrm", "NoNewPrivs", "Seccomp")):
+                        caps[line.split(":")[0]] = line.split("\t")[1].strip()
+            try:
+                os.setresuid(uid, uid, uid)
+                os.setuid(uid)
+            except PermissionError:
+                # Fall back to plain setuid in case setresuid is filtered.
+                os.setuid(uid)
         except BaseException:
             import traceback
             try:
                 with open("/var/log/huskarl-preexec.log", "a") as fh:
+                    fh.write(f"caps={caps}\n")
                     traceback.print_exc(file=fh)
             except OSError:
                 pass
