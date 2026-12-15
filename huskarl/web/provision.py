@@ -400,6 +400,7 @@ class RunnerOps:
                     "svc.sh install failed: " + _redact(cp.stderr or cp.stdout, token))
             _systemctl("daemon-reload")
             _systemctl("disable", unit)
+            self._add_path_dropin(cfg, unit, dest)
 
             progress("adding unit to huskarl config")
             self._write_config(with_unit(cfg, scope.name, unit, add=True))
@@ -423,6 +424,32 @@ class RunnerOps:
             raise
         progress("runner ready")
         return {"ok": True, "unit": unit, "path": dest}
+
+    @staticmethod
+    def _add_path_dropin(cfg: Config, unit: str, dest: str) -> None:
+        """Prepend the runner user's cargo bin to the unit's PATH.
+
+        Jobs that assume a Rust toolchain (e.g. `espup install`) look for
+        rustup/cargo on PATH; the user-level toolchain lives in the runner
+        user's ~/.cargo/bin, which systemd's default PATH does not include.
+        Only writes a drop-in when that directory actually exists.
+        """
+        try:
+            pw = pwd.getpwnam(cfg.web.runner_user)
+            cargo_bin = os.path.join(pw.pw_dir, ".cargo", "bin")
+            if not os.path.isdir(cargo_bin):
+                return
+        except KeyError:
+            return
+        dropin_dir = f"/etc/systemd/system/{unit}.service.d"
+        os.makedirs(dropin_dir, exist_ok=True)
+        default_path = ("/usr/local/sbin:/usr/local/bin:/usr/sbin:"
+                        "/usr/bin:/sbin:/bin")
+        with open(os.path.join(dropin_dir, "path.conf"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("[Service]\n"
+                     f'Environment="PATH={cargo_bin}:{default_path}"\n')
+        _systemctl("daemon-reload")
 
     def _deregister(self, cfg: Config, scope: Scope, name: str,
                     api_path: str) -> None:
