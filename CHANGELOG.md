@@ -9,7 +9,10 @@ All notable changes to huskarl are documented here. The format follows
 ### Fixed
 
 - Runner provisioning no longer runs `config.sh` as root (it refuses to run
-  with sudo); the daemon drops to the configured runner user instead.
+  with sudo); when the daemon runs as root it now drops to the configured
+  runner user in-process via a `preexec` setuid hook, since the service's
+  `NoNewPrivileges=yes`/`RestrictSUIDSGID=yes` hardening blocks setuid
+  helpers such as `runuser`/`sudo`.
 - The Jobs view shows when each job was requested, started and finished, plus
   its duration, and jobs now expose a `started` timestamp in the API.
 
