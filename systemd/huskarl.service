@@ -25,12 +25,17 @@ TimeoutStopSec=30
 
 # Modest hardening. ProtectSystem is off because huskarl drives systemd, and
 # PrivateTmp would break nothing but adds noise; keep /proc readable.
-NoNewPrivileges=yes
+# NoNewPrivileges and RestrictSUIDSGID must stay off: provisioning runs
+# config.sh as the runner user, and the daemon drops to that user in-process
+# (setuid/setgid syscalls). With NoNewPrivileges=yes the real unit's setuid
+# fails with EPERM even for root holding cap_setuid, and RestrictSUIDSGID=yes
+# blocks the setuid/setgid/setgroups syscalls for everyone.
+NoNewPrivileges=no
 ProtectHome=no
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=no
-RestrictSUIDSGID=yes
+RestrictSUIDSGID=no
 LockPersonality=yes
 
 StandardOutput=journal
