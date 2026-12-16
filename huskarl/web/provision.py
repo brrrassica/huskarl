@@ -315,6 +315,24 @@ def _remove_dropin(unit: str) -> None:
         shutil.rmtree(dropin, ignore_errors=True)
 
 
+def _remove_unit_files(unit: str) -> None:
+    """Remove a unit's fragment file and drop-ins from /etc/systemd/system.
+
+    Shared by discard and the create rollback so every failure path leaves no
+    ghost unit or stale drop-in behind (a later runner with the same name must
+    not inherit an old PATH).
+    """
+    fragment = _systemctl(
+        "show", unit, "-p", "FragmentPath", "--value").stdout.strip()
+    if (fragment and os.path.basename(fragment) == unit
+            and os.path.realpath(fragment).startswith("/etc/systemd/system/")):
+        try:
+            os.remove(fragment)
+        except OSError as exc:
+            log.warn(f"cannot remove {fragment}: {exc}")
+    _remove_dropin(unit)
+
+
 class RunnerOps:
     """Job-submitting facade used by the web API."""
 
@@ -480,7 +498,6 @@ class RunnerOps:
                     self._control_wait("reload_config")
                 except Exception:  # best effort; the original error matters more
                     pass
-            _remove_dropin(unit)
             if installed_service:
                 try:
                     # svc.sh uninstall stops/disables the unit and removes its
@@ -489,6 +506,7 @@ class RunnerOps:
                 except Exception:  # best effort; the original error matters more
                     pass
                 _systemctl("daemon-reload")
+            _remove_unit_files(unit)
             if registered:
                 try:
                     self._deregister(cfg, scope, name, api_path)
@@ -633,15 +651,7 @@ class RunnerOps:
         self._deregister(cfg, owner, name, api_path)
 
         progress("removing systemd unit")
-        fragment = _systemctl(
-            "show", unit, "-p", "FragmentPath", "--value").stdout.strip()
-        if (fragment and os.path.basename(fragment) == unit
-                and os.path.realpath(fragment).startswith("/etc/systemd/system/")):
-            try:
-                os.remove(fragment)
-            except OSError as exc:
-                log.warn(f"cannot remove {fragment}: {exc}")
-        _remove_dropin(unit)
+        _remove_unit_files(unit)
         self._control_wait("daemon_reload")
 
         progress("removing runner files")
