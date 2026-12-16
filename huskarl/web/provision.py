@@ -288,10 +288,31 @@ def with_unit(cfg: Config, scope_name: str, unit: str, add: bool) -> Config:
     return replace(cfg, scopes=tuple(scopes))
 
 
+def without_unit(cfg: Config, unit: str) -> Config | None:
+    """Drop ``unit`` from whichever scope owns it; None when not present."""
+    scopes = []
+    changed = False
+    for scope in cfg.scopes:
+        if unit in scope.runner_units:
+            scope = replace(
+                scope, runner_units=tuple(u for u in scope.runner_units
+                                          if u != unit))
+            changed = True
+        scopes.append(scope)
+    return replace(cfg, scopes=tuple(scopes)) if changed else None
+
+
 def _dropin_dir(unit: str) -> str:
     """Directory for a unit's systemd drop-ins (unit may carry '.service')."""
     stem = unit[:-len(_UNIT_SUFFIX)] if unit.endswith(_UNIT_SUFFIX) else unit
     return f"/etc/systemd/system/{stem}.service.d"
+
+
+def _remove_dropin(unit: str) -> None:
+    """Remove a unit's drop-in directory, never outside /etc/systemd/system."""
+    dropin = _dropin_dir(unit)
+    if os.path.realpath(dropin).startswith("/etc/systemd/system/"):
+        shutil.rmtree(dropin, ignore_errors=True)
 
 
 class RunnerOps:
@@ -339,10 +360,25 @@ class RunnerOps:
             raise ProvisionError(result.get("error") or f"{kind} failed")
         return result
 
-    def _write_config(self, cfg: Config) -> None:
+    def _write_config(self, mutate):
         if not self._config_path:
             raise ProvisionError("config path is unknown; start huskarl with -c")
-        config_write.write_config(self._config_path, cfg)
+        return config_write.update_config(self._config_path, mutate)
+
+    def _add_unit(self, scope_name: str, unit: str) -> None:
+        def mutate(current: Config) -> Config:
+            try:
+                current.scope_by_name(scope_name)
+            except KeyError:
+                raise ProvisionError(
+                    f"scope {scope_name!r} no longer exists in the config") from None
+            return with_unit(current, scope_name, unit, add=True)
+        self._write_config(mutate)
+
+    def _remove_unit(self, unit: str) -> None:
+        # Fresh read: only this unit is removed, leaving any edit made while
+        # the job ran (renamed scope, added watch repo) intact.
+        self._write_config(lambda current: without_unit(current, unit))
 
     @staticmethod
     def _check_cancel(cancelled) -> None:
@@ -391,6 +427,7 @@ class RunnerOps:
         created = False
         registered = False
         config_updated = False
+        installed_service = False
         try:
             self._check_cancel(cancelled)
             tarball = self._ensure_tarball(cfg, progress)
@@ -422,12 +459,13 @@ class RunnerOps:
             if cp.returncode != 0:
                 raise ProvisionError(
                     "svc.sh install failed: " + _redact(cp.stderr or cp.stdout, token))
+            installed_service = True
             _systemctl("daemon-reload")
             _systemctl("disable", unit)
             self._add_path_dropin(cfg, unit, dest)
 
             progress("adding unit to huskarl config")
-            self._write_config(with_unit(cfg, scope.name, unit, add=True))
+            self._add_unit(scope.name, unit)
             config_updated = True
             self._control_wait("reload_config")
             progress("starting runner")
@@ -435,9 +473,22 @@ class RunnerOps:
         except Exception:
             if config_updated:
                 try:
-                    self._write_config(cfg)  # restore the pre-create inventory
+                    # Remove just this unit from a fresh read, then make the
+                    # daemon forget the unit it was told about. Otherwise it
+                    # keeps planning a start for a unit the disk no longer has.
+                    self._remove_unit(unit)
+                    self._control_wait("reload_config")
                 except Exception:  # best effort; the original error matters more
                     pass
+            _remove_dropin(unit)
+            if installed_service:
+                try:
+                    # svc.sh uninstall stops/disables the unit and removes its
+                    # fragment, so no ghost unit points at the deleted tree.
+                    _run(["./svc.sh", "uninstall"], cwd=dest, timeout=120)
+                except Exception:  # best effort; the original error matters more
+                    pass
+                _systemctl("daemon-reload")
             if registered:
                 try:
                     self._deregister(cfg, scope, name, api_path)
@@ -544,7 +595,7 @@ class RunnerOps:
 
         if unit not in scope.runner_units:
             progress("adopting installed unit into the scope config")
-            self._write_config(with_unit(cfg, scope.name, unit, add=True))
+            self._add_unit(scope.name, unit)
             self._control_wait("reload_config")
 
         self._check_cancel(cancelled)
@@ -590,6 +641,7 @@ class RunnerOps:
                 os.remove(fragment)
             except OSError as exc:
                 log.warn(f"cannot remove {fragment}: {exc}")
+        _remove_dropin(unit)
         self._control_wait("daemon_reload")
 
         progress("removing runner files")
@@ -601,7 +653,7 @@ class RunnerOps:
 
         if configured:
             progress("updating config")
-            self._write_config(with_unit(cfg, owner.name, unit, add=False))
+            self._remove_unit(unit)
             self._control_wait("reload_config")
         progress("runner discarded")
         return {"ok": True, "unit": unit, "discarded": True}

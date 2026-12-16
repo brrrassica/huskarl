@@ -12,7 +12,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from huskarl import units
+from huskarl import config_write, units
 from huskarl.config import Scope, load
 from huskarl.web import gh, provision
 from huskarl.web.jobs import JobRegistry
@@ -132,21 +132,28 @@ def test_create_rolls_back_on_start_failure(monkeypatch=None):
     root = tempfile.mkdtemp()
     cfg, path = _cfg(root)
     calls: list = []
+    runs: list = []
     try:
         mp.setattr(provision, "_download", lambda url, dest: _make_tarball(dest))
         mp.setattr(provision, "_verify_checksum", lambda p, u: None)
         mp.setattr(provision, "_chown_tree", lambda p, u: None)
         mp.setattr(provision, "_systemctl", lambda *a, **k: CP())
-        mp.setattr(provision, "_run", lambda *a, **k: CP())
+        mp.setattr(provision, "_run",
+                   lambda argv, **k: (runs.append(tuple(argv)), CP())[1])
+        mp.setattr(provision, "_remove_dropin",
+                   lambda u: calls.append(("dropin", u)))
         mp.setattr(gh, "registration_token",
                    lambda scope_path, host=None, config_dir=None: "REG")
 
         ops, jobs = _ops(cfg, path, calls)
         ops._deregister = lambda *a: calls.append("deregister")
 
+        reloads = []
         def control(kind, timeout=180, **params):
             if kind == "start_unit":
                 raise provision.ProvisionError("start exploded")
+            if kind == "reload_config":
+                reloads.append(kind)
             return {"ok": True}
 
         ops._control_wait = control
@@ -158,7 +165,48 @@ def test_create_rolls_back_on_start_failure(monkeypatch=None):
 
         assert not os.path.exists(os.path.join(root, "demo", "new-runner"))
         assert "deregister" in calls
+        assert ("dropin", "actions.runner.owner-repo.new-runner.service") in calls
+        assert ("./svc.sh", "uninstall") in runs
+        assert len(reloads) == 2, "rollback must reload the daemon again"
         assert "actions.runner.owner-repo.new-runner.service" not in load(path).scopes[0].runner_units
+    finally:
+        jobs.shutdown()
+        mp.undo()
+
+
+def test_create_keeps_concurrent_config_edit(monkeypatch=None):
+    """A create job must apply its unit delta to a fresh on-disk config."""
+    mp = _mp(monkeypatch)
+    root = tempfile.mkdtemp()
+    cfg, path = _cfg(root)
+    calls: list = []
+    try:
+        mp.setattr(provision, "_download", lambda url, dest: _make_tarball(dest))
+        mp.setattr(provision, "_verify_checksum", lambda p, u: None)
+        mp.setattr(provision, "_chown_tree", lambda p, u: None)
+        mp.setattr(provision, "_systemctl", lambda *a, **k: CP())
+        mp.setattr(gh, "registration_token",
+                   lambda scope_path, host=None, config_dir=None: "REG")
+
+        def fake_run(argv, **k):
+            if tuple(argv[:2]) == ("./config.sh", "--unattended"):
+                # Operator saves an unrelated edit while the job is running.
+                current = load(path)
+                scope = dataclasses.replace(
+                    current.scopes[0],
+                    watch_repos=current.scopes[0].watch_repos + ("owner/new",))
+                config_write.write_config(
+                    path, dataclasses.replace(current, scopes=(scope,)))
+            return CP()
+
+        mp.setattr(provision, "_run", fake_run)
+        ops, jobs = _ops(cfg, path, calls)
+        ops._control_wait = lambda kind, timeout=180, **params: {"ok": True}
+
+        ops._create("demo", "new-runner", (), lambda m: None, lambda: False)
+        saved = load(path)
+        assert "owner/new" in saved.scopes[0].watch_repos
+        assert "actions.runner.owner-repo.new-runner.service" in saved.scopes[0].runner_units
     finally:
         jobs.shutdown()
         mp.undo()
@@ -179,6 +227,8 @@ def test_discard_removes_unit_files_and_config(monkeypatch=None):
         ops._control_wait = lambda kind, timeout=180, **params: (
             calls.append(kind) or {"ok": True})
         ops._deregister = lambda *a: calls.append("deregister")
+        mp.setattr(provision, "_remove_dropin",
+                   lambda u: calls.append(("dropin", u)))
 
         result = ops._discard(unit, "existing", lambda m: None, lambda: False)
         assert result["discarded"] is True
@@ -186,6 +236,7 @@ def test_discard_removes_unit_files_and_config(monkeypatch=None):
         assert unit not in load(path).scopes[0].runner_units
         assert "deregister" in calls
         assert "daemon_reload" in calls
+        assert ("dropin", unit) in calls
     finally:
         jobs.shutdown()
         mp.undo()

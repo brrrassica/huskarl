@@ -90,6 +90,33 @@ def test_write_text_keeps_comments_and_validates():
         assert fh.read().startswith("# keep me")
 
 
+def test_update_config_mutates_fresh_on_disk_state():
+    path = _write(CFG)
+    # A concurrent change lands first; update must build on it, not snapshot.
+    current = load(path)
+    config_write.write_config(
+        path, dataclasses.replace(current, poll_interval=55))
+    seen = {}
+
+    def mutate(cfg):
+        seen["poll"] = cfg.poll_interval
+        return dataclasses.replace(cfg, poll_interval=cfg.poll_interval + 1)
+
+    result = config_write.update_config(path, mutate)
+    assert seen["poll"] == 55
+    assert result.poll_interval == 56
+    assert load(path).poll_interval == 56
+
+
+def test_update_config_none_skips_write():
+    path = _write(CFG)
+    with open(path, "rb") as fh:
+        before = fh.read()
+    config_write.update_config(path, lambda cfg: None)
+    with open(path, "rb") as fh:
+        assert fh.read() == before
+
+
 if __name__ == "__main__":
     failed = 0
     for name, fn in sorted(globals().items()):

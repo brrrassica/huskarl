@@ -547,9 +547,10 @@ def _save_setup(ctx, body: bytes, client_ip: str,
             return json_response(400, {"error": f"{required} cannot be empty"})
 
     try:
-        current = config.load(path)
-        new_web = dataclasses.replace(current.web, **changes)
-        config_write.write_config(path, dataclasses.replace(current, web=new_web))
+        def mutate(current):
+            new_web = dataclasses.replace(current.web, **changes)
+            return dataclasses.replace(current, web=new_web)
+        config_write.update_config(path, mutate)
     except config.ConfigError as exc:
         return json_response(400, {"error": str(exc)})
     except OSError as exc:

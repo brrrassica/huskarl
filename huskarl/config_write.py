@@ -11,8 +11,14 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 
 from .config import Config, load
+
+# Provisioning jobs and HTTP handlers both rewrite the same file. They run in
+# different threads, so every read-modify-write must hold this lock; otherwise
+# a job's stale whole-file snapshot can silently revert a concurrent edit.
+_LOCK = threading.RLock()
 
 
 def _s(value: str) -> str:
@@ -81,7 +87,24 @@ def dumps(cfg: Config) -> str:
 
 def write_config(path: str, cfg: Config) -> None:
     """Write cfg to path atomically, after validating the generated TOML."""
-    write_text(path, dumps(cfg))
+    with _LOCK:
+        write_text(path, dumps(cfg))
+
+
+def update_config(path: str, mutate) -> Config:
+    """Read the current on-disk config, mutate it, and write it back.
+
+    The read and the write happen under the shared lock, so a caller changing
+    one field (e.g. a runner unit) cannot overwrite an edit made concurrently
+    by the web API. Returns the config that was written.
+    """
+    with _LOCK:
+        current = load(os.path.expanduser(path))
+        updated = mutate(current)
+        if updated is None:  # "nothing to change"; leave the file untouched
+            return current
+        write_config(path, updated)
+        return updated
 
 
 def write_text(path: str, text: str) -> None:
@@ -90,6 +113,11 @@ def write_text(path: str, text: str) -> None:
     Keeps the hand-edited file's comments intact (unlike write_config) while
     still refusing to install anything config.load cannot parse.
     """
+    with _LOCK:
+        _write_text_locked(path, text)
+
+
+def _write_text_locked(path: str, text: str) -> None:
     path = os.path.expanduser(path)
     parent = os.path.dirname(path) or "."
     os.makedirs(parent, exist_ok=True)
