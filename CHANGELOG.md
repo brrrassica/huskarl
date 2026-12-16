@@ -4,6 +4,16 @@ All notable changes to huskarl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.7] - 2026-12-16
+
+### Fixed
+
+- The web server now retries binding `tailscale` and `lan` addresses in the
+  background when they are not available yet at start-up (for example when
+  the host boots before Tailscale comes up). Previously those addresses were
+  skipped with a warning and the UI stayed unreachable on them until the
+  service was restarted manually.
+
 ## [0.1.6] - 2026-12-15
 
 ### Fixed

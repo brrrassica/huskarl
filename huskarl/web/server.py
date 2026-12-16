@@ -352,6 +352,7 @@ class WebServer:
         self.limiter = LoginLimiter()
         self._servers: list[http.server.ThreadingHTTPServer] = []
         self._threads: list[threading.Thread] = []
+        self._retry_stop = threading.Event()
 
     @property
     def addresses(self) -> list[tuple[str, int]]:
@@ -385,6 +386,56 @@ class WebServer:
                 out.append(entry)
         return out
 
+    @staticmethod
+    def _pending_binds(bind: tuple[str, ...]) -> list[str]:
+        """Special bind entries whose address does not exist yet.
+
+        They are retried in the background after start-up, so a host that
+        boots before Tailscale (or its LAN address) comes up still ends up
+        listening on the requested address instead of only on loopback.
+        """
+        pending: list[str] = []
+        for entry in bind:
+            entry = entry.strip()
+            if entry == "tailscale" and _tailscale_ip() is None:
+                pending.append(entry)
+            elif entry == "lan" and _lan_ip() is None:
+                pending.append(entry)
+        return pending
+
+    def _bind_one(self, addr: str, port: int, ctx: Context,
+                  tls_ctx: ssl.SSLContext | None) -> bool:
+        cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer
+        try:
+            srv = cls((addr, port), _Handler)
+            if tls_ctx is not None:
+                srv.socket = tls_ctx.wrap_socket(srv.socket,
+                                                server_side=True)
+        except OSError as exc:
+            log.error(f"web: cannot bind {addr}:{port}: {exc}")
+            return False
+        srv.ctx = ctx  # type: ignore[attr-defined]
+        thread = threading.Thread(target=srv.serve_forever,
+                                  name=f"huskarl-web-{addr}",
+                                  daemon=True)
+        thread.start()
+        self._servers.append(srv)
+        self._threads.append(thread)
+        return True
+
+    def _retry_binds(self, pending: list[str], port: int, ctx: Context,
+                     tls_ctx: ssl.SSLContext | None) -> None:
+        while pending and not self._retry_stop.wait(30):
+            for entry in list(pending):
+                addr = (_tailscale_ip() if entry == "tailscale"
+                        else _lan_ip())
+                if addr is None:
+                    continue
+                if self._bind_one(addr, port, ctx, tls_ctx):
+                    log.info(f"web: late-bound {entry} address "
+                             f"{addr}:{port}")
+                pending.remove(entry)
+
     def start(self) -> list[tuple[str, int]]:
         ctx = Context(self._get_config, self.token, self.sessions,
                       self.limiter, self.snapshot, self.control,
@@ -401,28 +452,20 @@ class WebServer:
             except (OSError, ssl.SSLError) as exc:
                 log.error(f"web: cannot load TLS certificate: {exc}")
                 return []
+        self._retry_stop.clear()
         for addr in self._bind_addrs(self.config.web.bind):
-            cls = _ThreadingServerV6 if ":" in addr else _ThreadingServer
-            try:
-                srv = cls((addr, port), _Handler)
-                if tls_ctx is not None:
-                    srv.socket = tls_ctx.wrap_socket(srv.socket,
-                                                    server_side=True)
-            except OSError as exc:
-                log.error(f"web: cannot bind {addr}:{port}: {exc}")
-                continue
-            srv.ctx = ctx  # type: ignore[attr-defined]
-            thread = threading.Thread(target=srv.serve_forever,
-                                      name=f"huskarl-web-{addr}",
-                                      daemon=True)
-            thread.start()
-            self._servers.append(srv)
-            self._threads.append(thread)
+            self._bind_one(addr, port, ctx, tls_ctx)
+        pending = self._pending_binds(self.config.web.bind)
+        if pending:
+            threading.Thread(target=self._retry_binds,
+                             args=(pending, port, ctx, tls_ctx),
+                             name="huskarl-web-retry", daemon=True).start()
         if not self._servers:
             log.error("web: no listening address could be bound")
         return self.addresses
 
     def stop(self) -> None:
+        self._retry_stop.set()
         for srv in self._servers:
             try:
                 srv.shutdown()

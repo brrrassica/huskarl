@@ -106,6 +106,25 @@ def test_bind_addrs_resolve_lan_and_tailscale():
         server_mod._lan_ip, server_mod._tailscale_ip = old_lan, old_ts
 
 
+def test_pending_binds_track_late_addresses():
+    from huskarl.web import server as server_mod
+
+    old_lan, old_ts = server_mod._lan_ip, server_mod._tailscale_ip
+    server_mod._lan_ip = lambda: None
+    server_mod._tailscale_ip = lambda: None
+    try:
+        assert server_mod.WebServer._pending_binds(
+            ("127.0.0.1", "lan", "tailscale")) == ["lan", "tailscale"]
+        server_mod._tailscale_ip = lambda: "100.64.0.2"
+        assert server_mod.WebServer._pending_binds(
+            ("127.0.0.1", "lan", "tailscale")) == ["lan"]
+        server_mod._lan_ip = lambda: "192.168.1.5"
+        assert server_mod.WebServer._pending_binds(
+            ("lan", "tailscale")) == []
+    finally:
+        server_mod._lan_ip, server_mod._tailscale_ip = old_lan, old_ts
+
+
 def test_healthz_without_auth():
     tmp = tempfile.mkdtemp()
     _, srv, base = _start(tmp)
