@@ -29,7 +29,7 @@ All notable changes to huskarl are documented here. The format follows
 
 - Provisioned runners can be registered with extra GitHub labels via the
   `POST /api/runners` `labels` field, so repo workflows pinned to
-  `[self-hosted, opencode-sam, <scope>]` pick them up instead of
+  `[self-hosted, <org-label>, <scope>]` pick them up instead of
   GitHub-hosted runners.
 
 ### Fixed
