@@ -285,6 +285,34 @@ def test_paused_scope_holds_capacity():
     assert "paused" in p.notes[s.name]
 
 
+def test_paused_scope_not_trimmed_under_global_cap():
+    """Pause freezes capacity; cap pressure must trim other scopes instead."""
+    paused = mk_scope("paused", 3)
+    busy = mk_scope("busy", 3)
+    pv = mk_view(paused, up=3, quiet_since=0.0)
+    pv.paused = True
+    p = plan(cfg(global_max_busy=4, warm_per_active_scope=3),
+             [pv, mk_view(busy, up=1, queued=9)],
+             now=1000.0, mem_available_mib=20000)
+    assert p.want["paused"] == 3, "paused scope must not be trimmed"
+    assert all(a.scope != "paused" for a in p.stops)
+    assert sum(p.want.values()) == 4
+
+
+def test_pinned_scope_not_trimmed_under_global_cap():
+    """Pin forces a runner count; cap pressure must trim other scopes instead."""
+    pinned = mk_scope("pinned", 3)
+    busy = mk_scope("busy", 3)
+    pv = mk_view(pinned, up=1, quiet_since=0.0)
+    pv.pinned_target = 3
+    p = plan(cfg(global_max_busy=4, warm_per_active_scope=3),
+             [pv, mk_view(busy, up=1, queued=9)],
+             now=1000.0, mem_available_mib=20000)
+    assert p.want["pinned"] == 3, "pinned scope must not be trimmed"
+    assert all(a.scope != "pinned" for a in p.stops)
+    assert sum(p.want.values()) == 4
+
+
 def test_pinned_scope_scales_to_target_without_work():
     s = mk_scope("pinned", 3)
     v = mk_view(s, up=1)

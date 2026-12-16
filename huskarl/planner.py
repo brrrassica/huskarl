@@ -162,13 +162,19 @@ def plan(config: Config, views: list[ScopeView], now: float,
     # Scopes whose last poll failed are also untrimmable: "poll failed, hold"
     # means unknown state preserves current capacity. Cutting them under cap
     # pressure would stop runners we cannot prove are unnecessary.
+    #
+    # Operator-paused and operator-pinned scopes are untrimmable too: pause
+    # means "freeze capacity exactly where it is" and pin means "force this
+    # runner count", so the global cap must come out of other scopes.
     over = sum(result.want.values()) - config.global_max_busy
     if over > 0:
         # Trim scopes above their floor, least pending work first, so a scope
         # with a real queue keeps its extra runners ahead of an idling one.
         order = sorted(
             (v for v in views
-             if not v.poll_error and result.want[v.scope.name] > floor_for(config, v.scope)),
+             if not v.poll_error and not v.paused
+             and v.pinned_target is None
+             and result.want[v.scope.name] > floor_for(config, v.scope)),
             key=lambda v: (v.pending, -result.want[v.scope.name]),
         )
         for view in order:
@@ -183,10 +189,11 @@ def plan(config: Config, views: list[ScopeView], now: float,
                 result.notes[name] += f"; global cap to {result.want[name]}"
         if over > 0:
             held = [v.scope.name for v in views
-                    if v.poll_error and result.want[v.scope.name] > floor_for(config, v.scope)]
+                    if (v.poll_error or v.paused or v.pinned_target is not None)
+                    and result.want[v.scope.name] > floor_for(config, v.scope)]
             log_msg = f"cannot satisfy global_max_busy, still {over} over"
             if held:
-                log_msg += f"; holding poll-error scopes: {', '.join(sorted(held))}"
+                log_msg += f"; holding paused/pinned/poll-error scopes: {', '.join(sorted(held))}"
             result.notes.setdefault("_global", log_msg)
 
     # --- memory guard: block scale-ups only --------------------------------
