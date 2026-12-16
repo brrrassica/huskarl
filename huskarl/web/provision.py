@@ -226,15 +226,26 @@ def _verify_checksum(tar_path: str, url: str) -> None:
 
 
 def _safe_extract(tar_path: str, dest: str) -> None:
+    # PEP 706's "data" filter rejects symlinks and hard links that point
+    # outside the destination, device files, and absolute paths. Without it
+    # (Python < 3.11.4) the name scan below is not enough: a symlink member
+    # can escape the tree and a later member can write through it. Fail
+    # closed rather than extracting unprotected.
+    if not hasattr(tarfile, "data_filter"):
+        raise ProvisionError(
+            "python >= 3.11.4 is required for safe tarball extraction "
+            "(tarfile data filter is unavailable)")
     with tarfile.open(tar_path, "r:gz") as archive:
         for member in archive.getmembers():
             name = member.name
             if os.path.isabs(name) or name == ".." or name.startswith("../") or "/../" in name:
                 raise ProvisionError(f"unsafe path in runner archive: {name!r}")
+        # The data filter raises its own error for unsafe link targets; keep
+        # the name pre-scan for a clear ProvisionError message.
         try:
             archive.extractall(dest, filter="data")
-        except TypeError:  # Python 3.11 has no filter parameter
-            archive.extractall(dest)
+        except tarfile.FilterError as exc:
+            raise ProvisionError(f"unsafe entry in runner archive: {exc}") from exc
 
 
 def _chown_tree(path: str, user: str) -> None:
@@ -242,10 +253,17 @@ def _chown_tree(path: str, user: str) -> None:
         entry = pwd.getpwnam(user)
     except KeyError as exc:
         raise ProvisionError(f"runner user {user!r} does not exist") from exc
+    uid, gid = entry.pw_uid, entry.pw_gid
     for root, dirs, files in os.walk(path):
         for name in dirs + files:
-            os.chown(os.path.join(root, name), entry.pw_uid, entry.pw_gid)
-    os.chown(path, entry.pw_uid, entry.pw_gid)
+            target = os.path.join(root, name)
+            # Never chown through a symlink: its target can live outside the
+            # install tree. The link itself needs no ownership change to be
+            # usable, and the data filter already rejects escaping targets.
+            if os.path.islink(target):
+                continue
+            os.chown(target, uid, gid)
+    os.chown(path, uid, gid)
 
 
 def _redact(text: str | None, secret: str) -> str:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import os
+import pwd
 import sys
 import tarfile
 import tempfile
@@ -247,6 +248,58 @@ def test_safe_extract_rejects_path_traversal():
         assert False, "expected ProvisionError"
     except provision.ProvisionError as exc:
         assert "unsafe" in str(exc)
+
+
+def test_safe_extract_rejects_escaping_symlink():
+    root = tempfile.mkdtemp()
+    dest = os.path.join(root, "dest")
+    os.makedirs(dest)
+    path = os.path.join(root, "link.tar.gz")
+    with tarfile.open(path, "w:gz") as archive:
+        info = tarfile.TarInfo("escape")
+        info.type = tarfile.SYMTYPE
+        info.linkname = "/etc"
+        archive.addfile(info)
+    try:
+        provision._safe_extract(path, dest)
+        assert False, "expected ProvisionError"
+    except provision.ProvisionError as exc:
+        assert "unsafe" in str(exc)
+
+
+def test_safe_extract_fails_closed_without_data_filter():
+    root = tempfile.mkdtemp()
+    saved = getattr(provision.tarfile, "data_filter", None)
+    try:
+        if saved is not None:
+            del provision.tarfile.data_filter
+        provision._safe_extract(os.path.join(root, "missing.tar.gz"), root)
+        assert False, "expected ProvisionError"
+    except provision.ProvisionError as exc:
+        assert "data filter" in str(exc)
+    finally:
+        if saved is not None:
+            provision.tarfile.data_filter = saved
+
+
+def test_chown_tree_skips_symlinks():
+    root = tempfile.mkdtemp()
+    target = os.path.join(root, "outside")
+    with open(target, "w", encoding="utf-8") as fh:
+        fh.write("x")
+    tree = os.path.join(root, "tree")
+    os.makedirs(tree)
+    link = os.path.join(tree, "link")
+    os.symlink(target, link)
+    seen: list[str] = []
+    old = provision.os.chown
+    provision.os.chown = lambda p, u, g: seen.append(p)
+    try:
+        provision._chown_tree(tree, pwd.getpwuid(os.getuid()).pw_name)
+    finally:
+        provision.os.chown = old
+    assert link not in seen
+    assert tree in seen
 
 
 def test_scope_target_infers_org_from_watch_repos():
