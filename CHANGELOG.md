@@ -4,6 +4,17 @@ All notable changes to huskarl are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.1.8] - 2026-12-17
+
+### Added
+
+- Overview metric tooltips now include lm-sensors temperatures when the host
+  exposes them. CPU usage shows one average package temperature per physical
+  CPU (per-core values are ignored), disk available shows the hottest zone for
+  each disk, and memory available shows each RAM module that reports a
+  temperature. Hosts without matching hwmon sensors keep their existing
+  tooltips unchanged.
+
 ## [0.1.7] - 2026-12-16
 
 ### Fixed
