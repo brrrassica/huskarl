@@ -224,6 +224,7 @@ class Daemon:
         remaining, limit = self.poller.budget()
         disk = mem.disk_usage()
         runner = mem.runner_process_usage()
+        thermals = mem.thermal_summary()
         if now - self._runner_disk_at >= self.cfg.poll_interval:
             all_units = [u for s in self.cfg.scopes for u in s.runner_units]
             workdirs = units.unit_workdirs(all_units)
@@ -249,6 +250,7 @@ class Daemon:
             "runner_rss_mib": runner["rss_mib"],
             "runner_processes": runner["processes"],
             "runner_disk_mib": self._runner_disk_mib,
+            "thermals": thermals,
             "budget": {"remaining": remaining, "limit": limit},
             "plan": {
                 "actions": [

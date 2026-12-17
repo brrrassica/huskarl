@@ -11,6 +11,7 @@ It was built for fleets of repo- and org-scoped runners where keeping every list
 - **Burst capacity** — allow more runners per active scope while work is queued or running.
 - **Global cap** — limit total running listeners across the fleet.
 - **Memory guard** — block scale-ups when available memory is low, while still allowing safe drains.
+- **Thermal telemetry** — CPU package, disk and (when present) RAM temperatures from lm-sensors appear in the Overview hover tooltips.
 - **Safe by default**
   - busy runners are never stopped,
   - failed polls never shrink capacity,

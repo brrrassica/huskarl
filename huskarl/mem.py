@@ -1,4 +1,4 @@
-"""Host memory, disk and CPU probes."""
+"""Host memory, disk, CPU and thermal probes."""
 
 from __future__ import annotations
 
@@ -6,6 +6,160 @@ import os
 import stat
 
 _cpu_last: tuple[int, int] | None = None
+
+# Sensor driver names (the kernel hwmon interface that lm-sensors reports).
+# Only whole-package CPU sensors are used; per-core values are deliberately
+# ignored so the tooltip shows one average temperature per physical CPU.
+_CPU_DRIVERS = frozenset({
+    "coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal",
+    "fam15h_power",
+})
+# nvme exposes one hwmon per drive; drivetemp does the same for SATA disks.
+_DISK_DRIVERS = frozenset({"nvme", "drivetemp"})
+# DDR5 SPD hubs (spd5118) and older DIMM thermal sensors (jc42).
+_RAM_DRIVERS = frozenset({"spd5118", "jc42"})
+
+
+def _read_text(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def _read_temp_c(path: str) -> float | None:
+    """A single hwmon temp file in degrees Celsius, or None when unusable."""
+    raw = _read_text(path)
+    if not raw:
+        return None
+    try:
+        # hwmon reports millidegrees Celsius.
+        value = float(raw) / 1000.0
+    except ValueError:
+        return None
+    # Zero and out-of-range readings are "no sensor" markers from some
+    # drivers; treating them as real would put 0 C in the tooltip.
+    if value <= 0.0 or value >= 150.0:
+        return None
+    return value
+
+
+def _hwmon_temps(path: str) -> list[tuple[str, float]]:
+    """(label, Celsius) for every readable temp input in one hwmon dir."""
+    try:
+        entries = sorted(os.listdir(path))
+    except OSError:
+        return []
+    temps: list[tuple[str, float]] = []
+    for entry in entries:
+        if not entry.startswith("temp") or not entry.endswith("_input"):
+            continue
+        index = entry[len("temp"):-len("_input")]
+        if not index.isdigit():
+            continue
+        value = _read_temp_c(os.path.join(path, entry))
+        if value is None:
+            continue
+        label = _read_text(os.path.join(path, f"temp{index}_label"))
+        temps.append((label or f"temp{index}", value))
+    return temps
+
+
+def _cpu_package_temp(temps: list[tuple[str, float]]) -> float:
+    """Whole-package temperature for one physical CPU.
+
+    Intel coretemp exposes ``Package id N``; AMD k10temp/zenpower expose
+    ``Tctl``/``Tdie``. Prefer the die reading, then the control reading, then
+    average any package-level sensors. Only when a driver names nothing
+    package-like does this fall back to every temp it exposes.
+    """
+    by_label = {label.lower(): value for label, value in temps}
+    for preferred in ("tdie", "tctl"):
+        if preferred in by_label:
+            return by_label[preferred]
+    packages = [value for label, value in temps if "package" in label.lower()]
+    if packages:
+        return sum(packages) / len(packages)
+    return sum(value for _label, value in temps) / len(temps)
+
+
+def _block_devices(block_root: str) -> list[tuple[str, str]]:
+    """(name, real path) for whole block devices, excluding partitions."""
+    try:
+        entries = sorted(os.listdir(block_root))
+    except OSError:
+        return []
+    devices: list[tuple[str, str]] = []
+    for entry in entries:
+        if os.path.exists(os.path.join(block_root, entry, "partition")):
+            continue
+        devices.append((entry, os.path.realpath(
+            os.path.join(block_root, entry))))
+    return devices
+
+
+def _disk_name(hwmon_path: str, devices: list[tuple[str, str]]) -> str:
+    """Block device name behind a disk hwmon, or "" when it cannot be mapped."""
+    device = os.path.realpath(os.path.join(hwmon_path, "device"))
+    prefix = device.rstrip("/") + "/"
+    for name, real in devices:
+        if real == device or real.startswith(prefix):
+            return name
+    return ""
+
+
+def _looks_like_ram(temps: list[tuple[str, float]]) -> bool:
+    for label, _value in temps:
+        lowered = label.lower()
+        if "dimm" in lowered or "dram" in lowered or lowered == "ram":
+            return True
+    return False
+
+
+def thermal_summary(hwmon_root: str = "/sys/class/hwmon",
+                    block_root: str = "/sys/class/block") -> dict:
+    """CPU, disk and RAM temperatures from the sensors lm-sensors reports.
+
+    Reads the kernel hwmon files directly, which is the same interface
+    ``sensors`` prints. Returns one average package temperature per physical
+    CPU, the hottest zone per disk, and one temperature per RAM module when
+    the hardware exposes them. Every list is empty when no matching sensors
+    exist, which lets callers keep their normal tooltips unchanged.
+    """
+    result: dict = {"cpu": [], "disks": [], "ram": []}
+    try:
+        entries = sorted(os.listdir(hwmon_root))
+    except OSError:
+        return result
+    devices = _block_devices(block_root)
+    for entry in entries:
+        path = os.path.join(hwmon_root, entry)
+        if not os.path.isdir(path):
+            continue
+        name = _read_text(os.path.join(path, "name")).lower()
+        if not name:
+            continue
+        temps = _hwmon_temps(path)
+        if not temps:
+            continue
+        if name in _CPU_DRIVERS:
+            result["cpu"].append({
+                "name": f"CPU {len(result['cpu'])}",
+                "temp_c": round(_cpu_package_temp(temps), 1),
+            })
+        elif name in _DISK_DRIVERS:
+            label = _disk_name(path, devices) or f"Disk {len(result['disks']) + 1}"
+            result["disks"].append({
+                "name": label,
+                "temp_c": round(max(value for _label, value in temps), 1),
+            })
+        elif name in _RAM_DRIVERS or _looks_like_ram(temps):
+            result["ram"].append({
+                "name": f"DIMM {len(result['ram']) + 1}",
+                "temp_c": round(max(value for _label, value in temps), 1),
+            })
+    return result
 
 
 def meminfo() -> dict[str, int]:

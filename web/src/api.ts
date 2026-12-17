@@ -98,6 +98,7 @@ export type Plan = {
   notes: Record<string, string>;
 };
 
+export type ThermalReading = { name: string; temp_c: number };
 export type LastTick = {
   at: number;
   mem_available_mib: number;
@@ -111,6 +112,11 @@ export type LastTick = {
   runner_rss_mib: number;
   runner_processes: number;
   runner_disk_mib: number;
+  thermals?: {
+    cpu: ThermalReading[];
+    disks: ThermalReading[];
+    ram: ThermalReading[];
+  };
   budget: { remaining: number; limit: number };
   plan: Plan;
   scopes: ScopeSnap[];

@@ -554,6 +554,7 @@ def test_refresh_budget_publishes_value(monkeypatch=None):
         assert isinstance(tick["mem_total_mib"], int)
         assert isinstance(tick["runner_rss_mib"], int)
         assert isinstance(tick["runner_disk_mib"], int)
+        assert set(tick["thermals"]) == {"cpu", "disks", "ram"}
     finally:
         if hasattr(mp, "undo"):
             mp.undo()
@@ -567,6 +568,94 @@ def test_cpu_usage_pct_samples():
         total += i
     pct = mem.cpu_usage_pct()
     assert pct is None or 0.0 <= pct <= 100.0
+
+
+def _write_sensor(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+
+
+def _sensor(hwmon_root, index, name, temps):
+    path = os.path.join(hwmon_root, f"hwmon{index}")
+    _write_sensor(os.path.join(path, "name"), name)
+    for entry, label, value in temps:
+        _write_sensor(os.path.join(path, f"temp{entry}_label"), label)
+        _write_sensor(os.path.join(path, f"temp{entry}_input"), str(value))
+    return path
+
+
+def test_thermal_summary_averages_cpu_packages_and_picks_hot_zones():
+    import shutil
+    tmp = tempfile.mkdtemp()
+    try:
+        hwmon = os.path.join(tmp, "hwmon")
+        block = os.path.join(tmp, "block")
+        os.makedirs(hwmon)
+        os.makedirs(block)
+
+        # Two physical CPUs: Intel coretemp ignores per-core values, AMD
+        # k10temp prefers the die reading over the control reading.
+        _sensor(hwmon, 0, "coretemp", [
+            (1, "Package id 0", 45000),
+            (2, "Core 0", 80000),
+        ])
+        _sensor(hwmon, 1, "k10temp", [
+            (1, "Tctl", 60000),
+            (2, "Tdie", 55000),
+        ])
+        # Multiple NVMe temp zones must collapse to the hottest one.
+        nvme = _sensor(hwmon, 2, "nvme", [
+            (1, "Composite", 35000),
+            (2, "Sensor 1", 41500),
+        ])
+        nvme_dev = os.path.join(tmp, "devices", "nvme0")
+        os.makedirs(os.path.join(nvme_dev, "nvme0n1"))
+        os.symlink(nvme_dev, os.path.join(nvme, "device"))
+        os.symlink(os.path.join(nvme_dev, "nvme0n1"),
+                   os.path.join(block, "nvme0n1"))
+
+        # A second disk via drivetemp, mapped through its scsi device.
+        sata = _sensor(hwmon, 3, "drivetemp", [(1, "temp1", 33000)])
+        sata_dev = os.path.join(tmp, "devices", "0:0:0:0")
+        os.makedirs(os.path.join(sata_dev, "block", "sda"))
+        os.symlink(sata_dev, os.path.join(sata, "device"))
+        os.symlink(os.path.join(sata_dev, "block", "sda"),
+                   os.path.join(block, "sda"))
+
+        # RAM module and an unrelated laptop sensor that must be ignored.
+        _sensor(hwmon, 4, "spd5118", [(1, "temp1", 39000)])
+        _sensor(hwmon, 5, "thinkpad", [(1, "CPU", 99000)])
+
+        summary = mem.thermal_summary(hwmon, block)
+        assert summary["cpu"] == [
+            {"name": "CPU 0", "temp_c": 45.0},
+            {"name": "CPU 1", "temp_c": 55.0},
+        ]
+        assert summary["disks"] == [
+            {"name": "nvme0n1", "temp_c": 41.5},
+            {"name": "sda", "temp_c": 33.0},
+        ]
+        assert summary["ram"] == [{"name": "DIMM 1", "temp_c": 39.0}]
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_thermal_summary_is_empty_without_sensors():
+    import shutil
+    tmp = tempfile.mkdtemp()
+    try:
+        hwmon = os.path.join(tmp, "hwmon")
+        block = os.path.join(tmp, "block")
+        os.makedirs(hwmon)
+        os.makedirs(block)
+        assert mem.thermal_summary(hwmon, block) == {
+            "cpu": [], "disks": [], "ram": []}
+        # Missing roots behave like a host with no lm-sensors data.
+        assert mem.thermal_summary(os.path.join(tmp, "missing"), block) == {
+            "cpu": [], "disks": [], "ram": []}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

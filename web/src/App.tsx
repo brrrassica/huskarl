@@ -12,6 +12,7 @@ import {
   type ScopeSnap,
   type SetupResponse,
   type StatusResponse,
+  type ThermalReading,
 } from "./api";
 import { Icon } from "./icons";
 import type { IconName } from "./icons";
@@ -77,6 +78,12 @@ function fmtDuration(seconds: number): string {
 function fmtMib(mib: number): string {
   if (mib >= 1024) return `${(mib / 1024).toFixed(1)} GiB`;
   return `${mib} MiB`;
+}
+
+function fmtTemps(readings?: ThermalReading[]): string {
+  return (readings ?? [])
+    .map((reading) => `${reading.name} ${reading.temp_c.toFixed(0)}°C`)
+    .join(" · ");
 }
 
 function fmtTime(epoch: number | null | undefined): string {
@@ -1187,7 +1194,11 @@ export default function App() {
                 label="CPU usage"
                 value={last?.cpu_usage_pct != null ? `${last.cpu_usage_pct.toFixed(0)}%` : "unknown"}
                 hint="host-wide"
-                tip="Host-wide CPU utilisation since the previous sample, averaged across all cores (from /proc/stat)."
+                tip={`Host-wide CPU utilisation since the previous sample, averaged across all cores (from /proc/stat).${
+                  last?.thermals?.cpu?.length
+                    ? `\nCPU temperatures (average per physical CPU): ${fmtTemps(last.thermals.cpu)}.`
+                    : ""
+                }`}
                 icon="spark"
               />
               <Metric
@@ -1197,6 +1208,10 @@ export default function App() {
                 tip={`Host MemAvailable. Huskarl stops scaling a scope up when free memory drops below the configured memory guard.${
                   last
                     ? `\nTotal RAM: ${fmtMib(last.mem_total_mib)}. GitHub runners: ${fmtMib(last.runner_rss_mib)} across ${last.runner_processes} process${last.runner_processes === 1 ? "" : "es"}.`
+                    : ""
+                }${
+                  last?.thermals?.ram?.length
+                    ? `\nRAM temperatures: ${fmtTemps(last.thermals.ram)}.`
                     : ""
                 }`}
                 icon="server"
@@ -1218,6 +1233,10 @@ export default function App() {
                 tip={`Free space on the filesystem holding ${last?.disk_mount ?? "/home"} (${last?.disk_mount === "/" ? "root, since /home is not a separate partition" : "the home partition when it is separate"}). Runners and state live there, so this is the space that matters.${
                   last
                     ? `\nTotal: ${fmtMib(last.disk_total_mib)}. GitHub runners: ${fmtMib(last.runner_disk_mib)}.`
+                    : ""
+                }${
+                  last?.thermals?.disks?.length
+                    ? `\nDisk temperatures (hottest zone per disk): ${fmtTemps(last.thermals.disks)}.`
                     : ""
                 }`}
                 icon="server"
