@@ -535,6 +535,27 @@ def test_runner_process_usage_shape():
     assert isinstance(usage["processes"], int) and usage["processes"] >= 0
 
 
+def test_runner_disk_fallback_keeps_dotted_legacy_name(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    unit = "actions.runner.owner-repo.my.runner.service"
+    scope = Scope(name="demo", repo="owner/repo", kind="repo",
+                  runner_units=(unit,), watch_repos=("owner/repo",))
+    dm = daemon.Daemon(mk_cfg(scope), FakePoller())
+    _patch_common(mp, scope)
+    mp.setattr(units, "unit_states",
+               lambda us: {u: ("active", "running") for u in us})
+    roots: list[str] = []
+    mp.setattr(mem, "tree_usage_mib",
+               lambda paths: roots.extend(paths) or 0)
+    try:
+        dm.tick(apply=False)
+        assert any(path.endswith(os.path.join("demo", "my.runner"))
+                   for path in roots), roots
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 def test_refresh_budget_publishes_value(monkeypatch=None):
     mp = _mp(monkeypatch)
     scope = mk_scope()

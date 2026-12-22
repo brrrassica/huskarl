@@ -16,6 +16,22 @@ from . import log
 UNIT_PREFIX = "actions.runner."
 UNIT_SUFFIX = ".service"
 
+
+def runner_name_from_unit(unit: str, unit_scope: str = "") -> str:
+    """Runner name embedded in a unit.
+
+    Strips the exact ``actions.runner.<unit_scope>.`` prefix when the caller
+    knows the scope, so names containing dots survive. Without a scope the
+    last dot-separated segment is used, which is exact for names created under
+    the dot-free validation rule.
+    """
+    stem = unit[:-len(UNIT_SUFFIX)] if unit.endswith(UNIT_SUFFIX) else unit
+    if unit_scope:
+        prefix = f"{UNIT_PREFIX}{unit_scope}."
+        if stem.startswith(prefix):
+            return stem[len(prefix):]
+    return stem.rsplit(".", 1)[-1] if stem else ""
+
 # ActiveState/SubState pairs that mean the listener can accept a job.
 _READY_SUBSTATES = frozenset({"running"})
 

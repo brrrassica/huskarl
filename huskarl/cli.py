@@ -71,7 +71,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         for unit in scope.runner_units:
             st = states.get(unit, ("unknown", "unknown"))
             mark = "*" if unit in busy else ("+" if unit in running else "-")
-            print(f"   {mark} {unit.rsplit('.', 2)[-2]:34s} {st[0]}/{st[1]}")
+            name = units.runner_name_from_unit(unit, scope.unit_scope)
+            print(f"   {mark} {name:34s} {st[0]}/{st[1]}")
     print()
     print(f"TOTAL up={total_up} busy={total_busy} "
           f"global_max_busy={cfg.global_max_busy}")

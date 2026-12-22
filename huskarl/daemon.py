@@ -231,7 +231,7 @@ class Daemon:
             roots = []
             for scope in self.cfg.scopes:
                 for unit in scope.runner_units:
-                    name = unit[:-len(".service")].split(".")[-1]
+                    name = units.runner_name_from_unit(unit, scope.unit_scope)
                     roots.append(workdirs.get(unit) or os.path.join(
                         self.cfg.web.runner_root, scope.name, name))
             self._runner_disk_mib = mem.tree_usage_mib(roots)

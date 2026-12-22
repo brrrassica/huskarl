@@ -212,6 +212,19 @@ def test_create_keeps_concurrent_config_edit(monkeypatch=None):
         mp.undo()
 
 
+def test_create_rejects_dotted_runner_names():
+    root = tempfile.mkdtemp()
+    cfg, path = _cfg(root)
+    ops, jobs = _ops(cfg, path, [])
+    try:
+        ops._create("demo", "my.runner", (), lambda m: None, lambda: False)
+        assert False, "expected ProvisionError"
+    except provision.ProvisionError as exc:
+        assert "dots are not supported" in str(exc)
+    finally:
+        jobs.shutdown()
+
+
 def test_discard_removes_unit_files_and_config(monkeypatch=None):
     mp = _mp(monkeypatch)
     root = tempfile.mkdtemp()
@@ -463,6 +476,17 @@ def test_activate_refuses_a_unit_owned_by_another_scope(monkeypatch=None):
 def test_runner_name_helpers_and_labels():
     assert provision.runner_name_from_unit(
         "actions.runner.owner-repo.my-runner.service") == "my-runner"
+    assert not provision.RUNNER_NAME_RE.match("my.runner")
+    scope = Scope(name="demo", repo="owner/repo", kind="repo",
+                  runner_units=(), watch_repos=("owner/repo",))
+    dotted = "actions.runner.owner-repo.my.runner.service"
+    assert provision.runner_name_from_unit(dotted, scope) == "my.runner"
+
+    class _Cfg:
+        scopes = (scope,)
+
+    owner, name = provision.resolve_runner(_Cfg(), dotted)
+    assert owner is scope and name == "my.runner"
     assert "actions-runner-linux-" in provision.runner_url("2.0.0")
     assert provision.clean_labels(["linux", "x64", "linux"]) == ("linux", "x64")
     try:

@@ -45,6 +45,19 @@ class Scope:
         return len(self.runner_units)
 
     @property
+    def unit_scope(self) -> str:
+        """Systemd unit-name scope, or "" when it cannot be inferred.
+
+        A repo scope uses its slug with ``/`` replaced by ``-``; an org scope
+        uses the owner shared by every watched repo.
+        """
+        if self.repo:
+            return self.repo.replace("/", "-")
+        owners = {repo.split("/", 1)[0]
+                  for repo in self.watch_repos if "/" in repo}
+        return next(iter(owners)) if len(owners) == 1 else ""
+
+    @property
     def label(self) -> str:
         """Human-facing identity that survives an empty repo."""
         return self.repo or f"org:{self.name}"

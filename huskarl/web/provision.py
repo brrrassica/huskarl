@@ -23,7 +23,10 @@ from ..config import Config, Scope
 from . import gh
 from .jobs import Job, JobRegistry
 
-RUNNER_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# Dots are deliberately excluded: unit names are dot-delimited, so every
+# existing parser (status, discard, install-path fallback) would otherwise
+# truncate a dotted name at the last segment.
+RUNNER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 LABEL_RE = re.compile(r"^[A-Za-z0-9._ -]{1,64}$")
 _UNIT_SUFFIX = ".service"
 
@@ -46,16 +49,17 @@ def scope_target(scope: Scope) -> tuple[str, str, str]:
     Org scopes do not store an org name, so it is inferred from watch_repos;
     an ambiguous owner list is an error rather than a guess.
     """
-    if scope.repo:
-        return (f"repos/{scope.repo}", scope.repo.replace("/", "-"),
-                f"https://github.com/{scope.repo}")
-    owners = {repo.split("/", 1)[0] for repo in scope.watch_repos if "/" in repo}
-    if len(owners) != 1:
+    unit_scope = scope.unit_scope
+    if not unit_scope:
+        owners = {repo.split("/", 1)[0]
+                  for repo in scope.watch_repos if "/" in repo}
         raise ProvisionError(
             f"scope {scope.name!r}: cannot infer the org for registration "
             f"(watch_repos owners: {sorted(owners) or 'none'})")
-    owner = owners.pop()
-    return f"orgs/{owner}", owner, f"https://github.com/{owner}"
+    if scope.repo:
+        return (f"repos/{scope.repo}", unit_scope,
+                f"https://github.com/{scope.repo}")
+    return f"orgs/{unit_scope}", unit_scope, f"https://github.com/{unit_scope}"
 
 
 def unit_name(scope: Scope, runner_name: str) -> str:
@@ -63,10 +67,31 @@ def unit_name(scope: Scope, runner_name: str) -> str:
     return f"actions.runner.{unit_scope}.{runner_name}{_UNIT_SUFFIX}"
 
 
-def runner_name_from_unit(unit: str) -> str:
-    stem = unit[:-len(_UNIT_SUFFIX)] if unit.endswith(_UNIT_SUFFIX) else unit
-    parts = stem.split(".")
-    return parts[-1] if parts else ""
+def runner_name_from_unit(unit: str, scope: Scope | None = None) -> str:
+    """Runner name embedded in a unit, including any legacy dotted names.
+
+    A scope strips its exact unit-name prefix; without one this falls back to
+    the last segment, which is exact for the dot-free names accepted at
+    creation time.
+    """
+    return units.runner_name_from_unit(
+        unit, scope.unit_scope if scope is not None else "")
+
+
+def resolve_runner(cfg: Config, unit: str) -> tuple[Scope | None, str]:
+    """Scope and runner name for a configured or orphaned unit.
+
+    Orphans are matched by their ``actions.runner.<scope>.`` prefix so legacy
+    names containing dots still resolve to their full name.
+    """
+    for scope in cfg.scopes:
+        if unit in scope.runner_units:
+            return scope, runner_name_from_unit(unit, scope)
+    for scope in cfg.scopes:
+        unit_scope = scope.unit_scope
+        if unit_scope and unit.startswith(f"actions.runner.{unit_scope}."):
+            return scope, runner_name_from_unit(unit, scope)
+    return None, runner_name_from_unit(unit)
 
 
 def install_path(cfg: Config, scope: Scope, runner_name: str) -> str:
@@ -94,20 +119,6 @@ def locate_install_path(cfg: Config, scope: Scope, runner_name: str) -> str:
                 and os.path.realpath(candidate).startswith(root + os.sep)):
             return candidate
     return primary
-
-
-def scope_for_unit(cfg: Config, unit: str, runner_name: str) -> Scope | None:
-    """Scope that owns (or should own) ``unit``, even when it is orphaned."""
-    for scope in cfg.scopes:
-        if unit in scope.runner_units:
-            return scope
-    for scope in cfg.scopes:
-        try:
-            if unit_name(scope, runner_name) == unit:
-                return scope
-        except ProvisionError:
-            continue
-    return None
 
 
 def runner_url(version: str) -> str:
@@ -430,7 +441,8 @@ class RunnerOps:
             raise ProvisionError(f"unknown scope: {scope_name!r}") from None
         if not RUNNER_NAME_RE.match(name):
             raise ProvisionError(
-                "runner name may contain only letters, digits, '.', '_' and '-' (max 64)")
+                "runner name may contain only letters, digits, '_' and '-' "
+                "(max 64; dots are not supported)")
         api_path, _, url = scope_target(scope)
         unit = unit_name(scope, name)
         if any(unit in s.runner_units for s in cfg.scopes):
@@ -625,10 +637,9 @@ class RunnerOps:
     # -- discard ------------------------------------------------------------
     def _discard(self, unit: str, confirm: str, progress, cancelled) -> dict:
         cfg = self._get_config()
-        name = runner_name_from_unit(unit)
+        owner, name = resolve_runner(cfg, unit)
         if not name or confirm != name:
             raise ProvisionError("confirmation must exactly match the runner name")
-        owner = scope_for_unit(cfg, unit, name)
         if owner is None:
             raise ProvisionError(
                 "unit is not in the huskarl config and no configured scope "
