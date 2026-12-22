@@ -13,7 +13,7 @@ import tempfile
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from huskarl import config_write, units
-from huskarl.config import Scope, load
+from huskarl.config import Config, Scope, load
 from huskarl.web import gh, provision
 from huskarl.web.jobs import JobRegistry
 
@@ -380,8 +380,11 @@ def test_discard_orphan_unit_finds_scope_and_files(monkeypatch=None):
     orphan_cfg = dataclasses.replace(
         cfg, scopes=(dataclasses.replace(cfg.scopes[0], runner_units=()),))
     calls: list = []
+    stopped: list[str] = []
     try:
         mp.setattr(units, "is_busy", lambda u: False)
+        mp.setattr(units, "stop", lambda u: stopped.append(u) or True)
+        mp.setattr(units, "disable", lambda u: stopped.append(f"dis:{u}") or True)
         mp.setattr(provision, "_systemctl", lambda *a, **k: CP(stdout=""))
         ops, jobs = _ops(orphan_cfg, path, calls)
         ops._control_wait = lambda kind, timeout=180, **params: (
@@ -392,6 +395,41 @@ def test_discard_orphan_unit_finds_scope_and_files(monkeypatch=None):
         assert result["discarded"] is True
         assert not os.path.isdir(old_scope_dir)
         assert "deregister" in calls
+        # Orphaned units bypass the daemon control queue entirely.
+        assert stopped == [unit, f"dis:{unit}"]
+        assert "reload_config" not in calls, "nothing was configured to update"
+    finally:
+        jobs.shutdown()
+        mp.undo()
+
+
+def test_discard_dotted_orphan_unit_uses_full_name(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    root = tempfile.mkdtemp()
+    cfg, path = _cfg(root)
+    unit = "actions.runner.owner-repo.my.runner.service"
+    install_dir = os.path.join(root, "demo", "my.runner")
+    os.makedirs(install_dir)
+    orphan_cfg = dataclasses.replace(
+        cfg, scopes=(dataclasses.replace(cfg.scopes[0], runner_units=()),))
+    calls: list = []
+    stopped: list[str] = []
+    try:
+        mp.setattr(units, "is_busy", lambda u: False)
+        mp.setattr(units, "stop", lambda u: stopped.append(u) or True)
+        mp.setattr(units, "disable", lambda u: stopped.append(f"dis:{u}") or True)
+        mp.setattr(provision, "_systemctl", lambda *a, **k: CP(stdout=""))
+        ops, jobs = _ops(orphan_cfg, path, calls)
+        ops._control_wait = lambda kind, timeout=180, **params: (
+            calls.append(kind) or {"ok": True})
+        ops._deregister = lambda *a: calls.append("deregister")
+
+        result = ops._discard(unit, "my.runner", lambda m: None, lambda: False)
+        assert result["discarded"] is True
+        # The full dotted name drives deregistration and install removal.
+        assert not os.path.isdir(install_dir)
+        assert "deregister" in calls
+        assert "stop_unit" not in calls, "orphans bypass the daemon control queue"
         assert "reload_config" not in calls, "nothing was configured to update"
     finally:
         jobs.shutdown()
@@ -470,6 +508,28 @@ def test_runner_name_helpers_and_labels():
         assert False, "expected ProvisionError"
     except provision.ProvisionError:
         pass
+
+
+def test_dotted_runner_names_parse_with_owner_scope():
+    scope = Scope(name="demo", repo="owner/repo", kind="repo",
+                  runner_units=("actions.runner.owner-repo.my.runner.service",),
+                  watch_repos=("owner/repo",))
+    unit = provision.unit_name(scope, "my.runner")
+    assert unit == "actions.runner.owner-repo.my.runner.service"
+    # With the owning scope the full dotted name is recovered; without one
+    # the last-segment fallback is only exact for dot-free names.
+    assert provision.runner_name_from_unit(unit, scope) == "my.runner"
+    assert provision.runner_name_from_unit(unit) == "runner"
+    assert provision.unit_runner_stem(unit) == "owner-repo.my.runner"
+
+
+def test_scope_for_unit_matches_dotted_orphan_by_scope_stem():
+    cfg = Config(scopes=(Scope(name="demo", repo="owner/repo", kind="repo",
+                               runner_units=(), watch_repos=("owner/repo",)),))
+    assert provision.scope_for_unit(
+        cfg, "actions.runner.owner-repo.my.runner.service") is cfg.scopes[0]
+    assert provision.scope_for_unit(
+        cfg, "actions.runner.other-repo.my.runner.service") is None
 
 
 def test_dropin_dir_strips_service_suffix():

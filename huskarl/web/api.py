@@ -23,7 +23,7 @@ from .. import config, config_write
 from ..github import GitHubError
 from . import audit, gh, openapi
 from .auth import API_SCOPES, SESSION_COOKIE, ApiKey, token_ok
-from .provision import ProvisionError, runner_name_from_unit
+from .provision import ProvisionError, runner_name_from_unit, scope_for_unit
 
 _REQUEST_ID: ContextVar[str] = ContextVar("huskarl_request_id", default="")
 _DRY_RUN: ContextVar[bool] = ContextVar("huskarl_dry_run", default=False)
@@ -783,7 +783,9 @@ def _activate_runner(ctx, unit: str, body: bytes, client_ip: str,
     labels = data.get("labels") or []
     if not isinstance(labels, list):
         return json_response(400, {"error": "labels must be a list"})
-    name = runner_name_from_unit(unit)
+    # Dotted runner names need the owning scope to un-truncate the name.
+    scope_obj = next((s for s in ctx.config.scopes if s.name == scope), None)
+    name = runner_name_from_unit(unit, scope_obj)
     if not name:
         return json_response(400, {"error": "cannot derive runner name from unit"})
     if _DRY_RUN.get():
@@ -810,7 +812,8 @@ def _preview_discard(ctx, unit: str, client_ip: str, auth: Auth) -> Response:
     """Issue a short-lived, one-time token for discarding one runner."""
     if ctx.runner_ops is None:
         return _jobs_unavailable()
-    name = runner_name_from_unit(unit)
+    # Dotted runner names need the owning scope to un-truncate the name.
+    name = runner_name_from_unit(unit, scope_for_unit(ctx.config, unit))
     if not name:
         return json_response(400, {"error": "cannot derive runner name from unit"})
     if ctx.confirmations is None:
@@ -834,7 +837,8 @@ def _discard_runner(ctx, unit: str, confirm: str, token: str,
         return _jobs_unavailable()
     if not confirm:
         return json_response(400, {"error": "confirm=<runner name> is required"})
-    name = runner_name_from_unit(unit)
+    # Dotted runner names need the owning scope to un-truncate the name.
+    name = runner_name_from_unit(unit, scope_for_unit(ctx.config, unit))
     if not name or confirm != name:
         return json_response(
             400, {"error": "confirmation must exactly match the runner name"})

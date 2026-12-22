@@ -199,6 +199,34 @@ def test_web_snapshot_includes_last_tick(monkeypatch=None):
             mp.undo()
 
 
+def test_runner_disk_fallback_uses_full_dotted_name(monkeypatch=None):
+    mp = _mp(monkeypatch)
+    unit = "actions.runner.o-s.my.runner.service"
+    base = mk_scope()
+    cfg = mk_cfg(Scope(name="s", repo="o/s", kind="repo",
+                       runner_units=base.runner_units + (unit,),
+                       watch_repos=("o/s",)))
+    _patch_common(mp, cfg.scopes[0])
+    mp.setattr(mem, "disk_usage",
+               lambda: {"mount": "/", "total_mib": 1, "available_mib": 1,
+                        "free_pct": 1.0})
+    mp.setattr(mem, "runner_process_usage",
+               lambda: {"rss_mib": 0.0, "processes": 0})
+    mp.setattr(mem, "thermal_summary", lambda: [])
+    seen: list[str] = []
+    mp.setattr(mem, "tree_usage_mib", lambda roots: seen.extend(roots) or 0)
+    try:
+        dm = daemon.Daemon(cfg, FakePoller())
+        dm.tick(apply=False)
+        # The fallback root must be the directory _create() installs into,
+        # not the truncated last dot segment.
+        assert os.path.join(cfg.web.runner_root, "s", "my.runner") in seen
+        assert os.path.join(cfg.web.runner_root, "s", "runner") not in seen
+    finally:
+        if hasattr(mp, "undo"):
+            mp.undo()
+
+
 def test_start_and_stop_web(monkeypatch=None):
     from huskarl.config import Web
 

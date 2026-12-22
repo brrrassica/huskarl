@@ -25,6 +25,7 @@ from .jobs import Job, JobRegistry
 
 RUNNER_NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 LABEL_RE = re.compile(r"^[A-Za-z0-9._ -]{1,64}$")
+_UNIT_PREFIX = "actions.runner."
 _UNIT_SUFFIX = ".service"
 
 
@@ -63,8 +64,29 @@ def unit_name(scope: Scope, runner_name: str) -> str:
     return f"actions.runner.{unit_scope}.{runner_name}{_UNIT_SUFFIX}"
 
 
-def runner_name_from_unit(unit: str) -> str:
-    stem = unit[:-len(_UNIT_SUFFIX)] if unit.endswith(_UNIT_SUFFIX) else unit
+def unit_runner_stem(unit: str) -> str:
+    """Unit name without the fixed 'actions.runner.' prefix and '.service'
+    suffix, i.e. "<unit-scope>.<runner-name>" (either may contain dots)."""
+    stem = unit[len(_UNIT_PREFIX):] if unit.startswith(_UNIT_PREFIX) else unit
+    return stem[:-len(_UNIT_SUFFIX)] if stem.endswith(_UNIT_SUFFIX) else stem
+
+
+def runner_name_from_unit(unit: str, scope: Scope | None = None) -> str:
+    """Runner name from a unit name.
+
+    Names may contain dots, so the name is not the last dot-separated
+    segment. When the owning scope is known, strip its unit-scope prefix
+    from the stem; otherwise fall back to the last segment, which is only
+    exact for dot-free names.
+    """
+    stem = unit_runner_stem(unit)
+    if scope is not None:
+        try:
+            _, unit_scope, _ = scope_target(scope)
+        except ProvisionError:
+            unit_scope = ""
+        if unit_scope and stem.startswith(unit_scope + "."):
+            return stem[len(unit_scope) + 1:]
     parts = stem.split(".")
     return parts[-1] if parts else ""
 
@@ -96,17 +118,23 @@ def locate_install_path(cfg: Config, scope: Scope, runner_name: str) -> str:
     return primary
 
 
-def scope_for_unit(cfg: Config, unit: str, runner_name: str) -> Scope | None:
-    """Scope that owns (or should own) ``unit``, even when it is orphaned."""
+def scope_for_unit(cfg: Config, unit: str) -> Scope | None:
+    """Scope that owns (or should own) ``unit``, even when it is orphaned.
+
+    The fallback matches on the dot-safe unit-scope stem instead of
+    rebuilding the unit from a runner name, so dotted names resolve too.
+    """
     for scope in cfg.scopes:
         if unit in scope.runner_units:
             return scope
     for scope in cfg.scopes:
         try:
-            if unit_name(scope, runner_name) == unit:
-                return scope
+            _, unit_scope, _ = scope_target(scope)
         except ProvisionError:
             continue
+        stem = unit_runner_stem(unit)
+        if stem.startswith(unit_scope + ".") and stem[len(unit_scope) + 1:]:
+            return scope
     return None
 
 
@@ -625,14 +653,16 @@ class RunnerOps:
     # -- discard ------------------------------------------------------------
     def _discard(self, unit: str, confirm: str, progress, cancelled) -> dict:
         cfg = self._get_config()
-        name = runner_name_from_unit(unit)
-        if not name or confirm != name:
-            raise ProvisionError("confirmation must exactly match the runner name")
-        owner = scope_for_unit(cfg, unit, name)
+        # Resolve the owner before the name: with a dotted runner name the
+        # unit-scope prefix is needed to recover the full name.
+        owner = scope_for_unit(cfg, unit)
         if owner is None:
             raise ProvisionError(
                 "unit is not in the huskarl config and no configured scope "
                 "matches its GitHub target; add the matching scope first")
+        name = runner_name_from_unit(unit, owner)
+        if not name or confirm != name:
+            raise ProvisionError("confirmation must exactly match the runner name")
         configured = unit in owner.runner_units
         if configured and len(owner.runner_units) <= 1:
             raise ProvisionError(
@@ -643,8 +673,14 @@ class RunnerOps:
             raise ProvisionError("runner is busy; refusing to discard")
 
         progress("stopping and disabling unit")
-        self._control_wait("stop_unit", unit=unit)
-        self._control_wait("disable_unit", unit=unit)
+        if configured:
+            self._control_wait("stop_unit", unit=unit)
+            self._control_wait("disable_unit", unit=unit)
+        else:
+            # Orphaned units are in no scope's runner_units, so the daemon
+            # rejects control commands for them; stop and disable directly.
+            units.stop(unit)
+            units.disable(unit)
         self._check_cancel(cancelled)
 
         progress("deregistering from GitHub")

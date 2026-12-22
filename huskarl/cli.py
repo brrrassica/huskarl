@@ -46,6 +46,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
 def cmd_status(args: argparse.Namespace) -> int:
     cfg = config_mod.load(args.config)
     log.set_level("warn")
+    # Imported lazily like the other web imports: runner names may contain
+    # dots, so the display name must be parsed the way provisioning does.
+    from .web.provision import runner_name_from_unit
 
     all_units = [u for s in cfg.scopes for u in s.runner_units]
     states = units.unit_states(all_units)
@@ -71,7 +74,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         for unit in scope.runner_units:
             st = states.get(unit, ("unknown", "unknown"))
             mark = "*" if unit in busy else ("+" if unit in running else "-")
-            print(f"   {mark} {unit.rsplit('.', 2)[-2]:34s} {st[0]}/{st[1]}")
+            print(f"   {mark} {runner_name_from_unit(unit, scope):34s} {st[0]}/{st[1]}")
     print()
     print(f"TOTAL up={total_up} busy={total_busy} "
           f"global_max_busy={cfg.global_max_busy}")

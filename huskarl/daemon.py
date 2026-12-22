@@ -226,12 +226,15 @@ class Daemon:
         runner = mem.runner_process_usage()
         thermals = mem.thermal_summary()
         if now - self._runner_disk_at >= self.cfg.poll_interval:
+            # Imported here: the web stack stays optional for the daemon,
+            # but the runner-name parsing must agree with provisioning.
+            from .web.provision import runner_name_from_unit
             all_units = [u for s in self.cfg.scopes for u in s.runner_units]
             workdirs = units.unit_workdirs(all_units)
             roots = []
             for scope in self.cfg.scopes:
                 for unit in scope.runner_units:
-                    name = unit[:-len(".service")].split(".")[-1]
+                    name = runner_name_from_unit(unit, scope)
                     roots.append(workdirs.get(unit) or os.path.join(
                         self.cfg.web.runner_root, scope.name, name))
             self._runner_disk_mib = mem.tree_usage_mib(roots)
