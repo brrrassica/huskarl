@@ -24,6 +24,11 @@ enabled = true
 bind = ["127.0.0.1", "tailscale"]
 port = 7000
 gh_account = "alice"
+api_key_file = "/etc/huskarl/custom-keys.json"
+api_rate_limit = 50
+api_max_concurrent = 2
+tls_cert_file = "/etc/huskarl/tls/cert.pem"
+tls_key_file = "/etc/huskarl/tls/key.pem"
 runner_version = "2.1.0"
 
 [[scope]]
@@ -51,6 +56,16 @@ def test_dumps_round_trips_through_load():
     cfg = load(_write(CFG))
     again = load(_write(config_write.dumps(cfg)))
     assert again == cfg
+
+
+def test_dumps_keeps_web_tls_and_api_settings():
+    cfg = load(_write(CFG))
+    again = load(_write(config_write.dumps(cfg)))
+    assert again.web.tls_cert_file == "/etc/huskarl/tls/cert.pem"
+    assert again.web.tls_key_file == "/etc/huskarl/tls/key.pem"
+    assert again.web.api_key_file == "/etc/huskarl/custom-keys.json"
+    assert again.web.api_rate_limit == 50
+    assert again.web.api_max_concurrent == 2
 
 
 def test_write_config_backs_up_and_replaces():

@@ -58,9 +58,16 @@ def dumps(cfg: Config) -> str:
         f"bind = {_list(web.bind)}",
         f"port = {web.port}",
         f"token_file = {_s(web.token_file)}",
+        f"api_key_file = {_s(web.api_key_file)}",
+        f"api_rate_limit = {web.api_rate_limit}",
+        f"api_max_concurrent = {web.api_max_concurrent}",
         f"gh_host = {_s(web.gh_host)}",
         f"gh_account = {_s(web.gh_account)}",
     ]
+    if web.tls_cert_file:
+        lines.append(f"tls_cert_file = {_s(web.tls_cert_file)}")
+    if web.tls_key_file:
+        lines.append(f"tls_key_file = {_s(web.tls_key_file)}")
     if web.gh_config_dir:
         lines.append(f"gh_config_dir = {_s(web.gh_config_dir)}")
     lines += [
