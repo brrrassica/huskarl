@@ -395,17 +395,25 @@ def test_discard_orphan_unit_finds_scope_and_files(monkeypatch=None):
     calls: list = []
     try:
         mp.setattr(units, "is_busy", lambda u: False)
+        mp.setattr(units, "stop", lambda u: calls.append(("stop", u)) or True)
+        mp.setattr(units, "disable",
+                   lambda u: calls.append(("disable", u)) or True)
         mp.setattr(provision, "_systemctl", lambda *a, **k: CP(stdout=""))
         ops, jobs = _ops(orphan_cfg, path, calls)
         ops._control_wait = lambda kind, timeout=180, **params: (
-            calls.append(kind) or {"ok": True})
+            calls.append(("control", kind)) or {"ok": True})
         ops._deregister = lambda *a: calls.append("deregister")
 
         result = ops._discard(unit, "orphan", lambda m: None, lambda: False)
         assert result["discarded"] is True
         assert not os.path.isdir(old_scope_dir)
+        assert ("stop", unit) in calls
+        assert ("disable", unit) in calls
+        assert ("control", "stop_unit") not in calls
+        assert ("control", "disable_unit") not in calls
         assert "deregister" in calls
-        assert "reload_config" not in calls, "nothing was configured to update"
+        assert ("control", "reload_config") not in calls, (
+            "nothing was configured to update")
     finally:
         jobs.shutdown()
         mp.undo()

@@ -654,8 +654,17 @@ class RunnerOps:
             raise ProvisionError("runner is busy; refusing to discard")
 
         progress("stopping and disabling unit")
-        self._control_wait("stop_unit", unit=unit)
-        self._control_wait("disable_unit", unit=unit)
+        if configured:
+            self._control_wait("stop_unit", unit=unit)
+            self._control_wait("disable_unit", unit=unit)
+        else:
+            # Orphaned units are not in any scope, so the daemon's unit
+            # allowlist rejects them. They are not governed either, so stop
+            # and disable them directly. The busy check above still applies.
+            if not units.stop(unit):
+                raise ProvisionError(f"stop {unit} failed")
+            if not units.disable(unit):
+                raise ProvisionError(f"disable {unit} failed")
         self._check_cancel(cancelled)
 
         progress("deregistering from GitHub")
