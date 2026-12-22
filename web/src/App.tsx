@@ -91,12 +91,6 @@ function fmtTime(epoch: number | null | undefined): string {
   return new Date(epoch * 1000).toLocaleTimeString();
 }
 
-function runnerName(unit: string): string {
-  const stem = unit.endsWith(".service") ? unit.slice(0, -".service".length) : unit;
-  const parts = stem.split(".");
-  return parts[parts.length - 1] ?? "";
-}
-
 function readView(): View {
   const raw = window.location.hash.replace(/^#\/?/, "");
   return (VIEWS as readonly string[]).includes(raw) ? (raw as View) : "overview";
@@ -574,7 +568,7 @@ function CreateRunner({
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder="runner name"
-            pattern="[A-Za-z0-9._\-]+"
+            pattern="[A-Za-z0-9_\-]+"
             maxLength={64}
             required
             aria-label="Runner name"
@@ -977,13 +971,14 @@ export default function App() {
   }
 
   function onDiscard(unit: string) {
-    const name = runnerName(unit);
-    const typed = window.prompt(
-      `This permanently deregisters and deletes runner "${name}".\nType the runner name to confirm:`,
-    );
-    if (typed !== name) return;
     void runControl(async () => {
+      // Let the server resolve the runner name so legacy names containing
+      // dots are not truncated before the confirmation prompt.
       const preview = await api.previewDiscard(unit);
+      const typed = window.prompt(
+        `This permanently deregisters and deletes runner "${preview.runner}".\nType the runner name to confirm:`,
+      );
+      if (typed !== preview.runner) return;
       return api.discardRunner(unit, typed, preview.confirmation_token);
     });
   }
